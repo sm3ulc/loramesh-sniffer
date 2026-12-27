@@ -51,6 +51,11 @@ class DemodulatorTest(unittest.TestCase):
             with self.subTest(offset=offset):
                 self.assertAlmostEqual(self.check(8, 62500, offset=offset).offset_hz, offset, delta=60)
 
+    def test_clock_error_with_long_symbols(self):
+        for sf, bw, offset in ((11, 250000, -16000), (11, 250000, 16000), (12, 125000, -16000)):
+            with self.subTest(sf=sf, offset=offset):
+                self.assertTrue(self.check(sf, bw, offset=offset, preamble=16).crc_ok)
+
     def test_weak(self):
         self.assertTrue(self.check(8, 62500, snr=-5, preamble=16).crc_ok)
 

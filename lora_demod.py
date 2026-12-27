@@ -194,24 +194,36 @@ class Demodulator:
         sfd, freq = option
 
         # Now that the symbols are lined up, measure again in fractions of a bin.
-        ups = [self.window(sfd - i * sps) for i in range(3, 3 + last - first)]
-        ups = [w for w in ups if w is not None][:8]
-        downs = [w for w in (self.window(sfd), self.window(sfd + sps)) if w is not None]
-        if not ups or not downs:
+        ups = self.dechirped(sfd, range(-3, -3 - min(last - first, 8), -1), self.down, freq)
+        downs = self.dechirped(sfd, range(2), self.up, freq)
+        if not len(ups) or not len(downs):
             return None
-        up, down = (self.fine_peak(np.array(w), ref, freq)
-                    for w, ref in ((ups, self.down), (downs, self.up)))
+        up, down = self.fine_peak(ups, freq), self.fine_peak(downs, freq)
         move = round((up - down) / 2 * OS)
         # The preamble is a plain tone now, so whatever else is there is noise.
-        power = np.sort(self.spectrum(np.array(ups), self.down, up).mean(0))
+        power = np.sort(self.spectrum(ups, 1, up).mean(0))
         noise = power[:self.n * 3 // 4].mean()
         ratio = max(power[-1] - noise, 1e-12) / max(noise, 1e-12) * 2 / n
         return sfd - move, up - move / OS, (up + down) / 2, 10 * float(np.log10(ratio))
 
-    def fine_peak(self, windows, reference, near):
+    def symbol_length(self, freq):
+        """Samples per symbol. The clocks that shift the frequency also stretch the time."""
+        return self.sps * (1 - freq * self.bw / self.n / self.freq)
+
+    def dechirped(self, sfd, numbers, reference, freq):
+        """Symbols counted from sfd, chirp removed, corrected for drifting symbol starts."""
+        out = []
+        for i in numbers:
+            exact = sfd + i * self.symbol_length(freq)
+            w = self.window(round(exact))
+            if w is not None:
+                late = (round(exact) - exact) / OS * (1 if reference is self.down else -1)
+                out.append(w * reference * np.exp(-2j * np.pi * late * self.t))
+        return np.array(out)
+
+    def fine_peak(self, tones, near):
         shifts = near + np.arange(-3, 3.01, 1 / 16)
-        tones = np.exp(-2j * np.pi * np.outer(self.t, shifts))
-        power = (np.abs((windows * reference) @ tones) ** 2).sum(0)
+        power = (np.abs(tones @ np.exp(-2j * np.pi * np.outer(self.t, shifts))) ** 2).sum(0)
         return float(shifts[power.argmax()])
 
     def demodulate(self, sfd, shift, freq, snr, first):
@@ -220,8 +232,7 @@ class Demodulator:
         if self.window(sfd + 10.25 * sps + 1) is None:
             return None, None
         offset_hz = freq * self.bw / self.n
-        # The sender's and our own clock errors show up in both frequency and time.
-        step = sps * (1 - offset_hz / self.freq)
+        step = self.symbol_length(freq)
         begin = sfd + 2.25 * sps
 
         def symbols(start, count, reduced):
