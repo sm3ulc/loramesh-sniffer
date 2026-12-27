@@ -24,7 +24,21 @@ def timestamp(secs):
     return datetime.fromtimestamp(secs, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def run(packets, decode, format_packet, as_json):
+def envelope(protocol, raw, packet, received_at=None, radio=None):
+    """The JSON structure shared by all protocols.
+
+    received_at (UTC, ISO 8601) and radio (a dict with freq_mhz, bw_khz, sf,
+    rssi_db and snr_db) are only known to a receiver, and left out otherwise.
+    """
+    out = {"protocol": protocol}
+    if received_at is not None:
+        out["received_at"] = received_at
+    if radio is not None:
+        out["radio"] = radio
+    return {**out, "raw": raw.hex(), "packet": packet}
+
+
+def run(protocol, packets, decode, format_packet, as_json):
     """Decode hex packets (arguments, or lines on stdin). Returns the exit code."""
     failed = False
     for line in packets or sys.stdin:
@@ -32,11 +46,14 @@ def run(packets, decode, format_packet, as_json):
         if not line:
             continue
         try:
-            pkt = decode(bytes.fromhex(line))
+            raw = bytes.fromhex(line)
+            pkt = decode(raw)
         except ValueError as e:  # bad hex or DecodeError
             print(f"error: {e}", file=sys.stderr)
             failed = True
             continue
-        print(json.dumps(pkt, ensure_ascii=False) if as_json else format_packet(pkt) + "\n",
-              flush=True)
+        if as_json:
+            print(json.dumps(envelope(protocol, raw, pkt), ensure_ascii=False), flush=True)
+        else:
+            print(format_packet(pkt) + "\n", flush=True)
     return int(failed)

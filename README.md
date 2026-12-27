@@ -57,7 +57,26 @@ Both decoders read it automatically; `--keys FILE` uses another file. The keys
 are stored as plain text, so never commit or share this file. Keys given with
 `-c`, `-k` and `-u` are used as well, but are not saved.
 
-Add `--json` for one JSON object per line. Run the tests with `python3 -m unittest`.
+### JSON output
+
+`--json` prints one JSON object per line, with the same outer structure for every
+protocol:
+
+```json
+{"protocol": "meshtastic", "raw": "ffffffffefbe...", "packet": {"type": "TEXT_MESSAGE_APP", "...": "..."}}
+```
+
+`raw` is the original packet in hex, so it can be decoded again later, for
+example with a key you didn't have before. The contents of `packet` depend on the
+protocol, but `type` and `payload` are always there. `received_at` and `radio`
+are reserved for packets received over the air.
+
+The output can contain other people's messages, names and positions. Think twice
+before sharing it.
+
+## Tests
+
+Run them with `python3 -m unittest`.
 
 ## Limits
 

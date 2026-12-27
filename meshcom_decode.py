@@ -262,7 +262,7 @@ def main():
     ap.add_argument("packet", nargs="*", help="hex packets (default: one per line on stdin)")
     ap.add_argument("--json", action="store_true", help="print one JSON object per line")
     args = ap.parse_args()
-    return run(args.packet, decode, format_packet, args.json)
+    return run("meshcom", args.packet, decode, format_packet, args.json)
 
 
 if __name__ == "__main__":

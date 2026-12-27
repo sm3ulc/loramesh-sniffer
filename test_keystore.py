@@ -92,7 +92,7 @@ class Tests(unittest.TestCase):
     def test_command_line(self):
         self.write({"meshtastic": {"urls": [URL]}})
         r = self.run_script("meshtastic_decode.py", "--json", "--keys", str(self.path), PRIVATE)
-        self.assertEqual(json.loads(r.stdout)["payload"], {"text": "secret"})
+        self.assertEqual(json.loads(r.stdout)["packet"]["payload"], {"text": "secret"})
         self.path.write_text("{")
         r = self.run_script("meshcore_decode.py", "--keys", str(self.path), "00")
         self.assertEqual((r.returncode, "invalid JSON" in r.stderr), (2, True))

@@ -304,7 +304,7 @@ def main():
     for key in args.key:
         channels[f"key:{key.hex()[:8]}"] = key
 
-    return run(args.packet, lambda raw: decode(raw, channels), format_packet, args.json)
+    return run("meshcore", args.packet, lambda raw: decode(raw, channels), format_packet, args.json)
 
 
 if __name__ == "__main__":

@@ -457,7 +457,7 @@ def main():
     except keystore.KeyStoreError as e:
         ap.error(str(e))
     channels = args.channel + [c for url in args.url for c in url] + stored + default_channels()
-    return run(args.packet, lambda raw: decode(raw, channels), format_packet, args.json)
+    return run("meshtastic", args.packet, lambda raw: decode(raw, channels), format_packet, args.json)
 
 
 if __name__ == "__main__":
