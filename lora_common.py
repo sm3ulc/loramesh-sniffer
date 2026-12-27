@@ -10,10 +10,14 @@ class DecodeError(ValueError):
     pass
 
 
-def clean_text(raw):
-    """Decode NUL-padded text; neutralise control characters sent over the air."""
-    text = raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+def printable(text):
+    """Neutralise control characters sent over the air."""
     return "".join(c if c.isprintable() or c in "\n\u200d" else "\ufffd" for c in text)
+
+
+def clean_text(raw):
+    """Decode NUL-padded UTF-8 text."""
+    return printable(raw.split(b"\0", 1)[0].decode("utf-8", "replace"))
 
 
 def timestamp(secs):
