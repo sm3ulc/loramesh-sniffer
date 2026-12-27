@@ -1,6 +1,7 @@
 # loramesh-sniffer
 
-Simple Python decoders for MeshCore, Meshtastic and MeshCom LoRa packets.
+Receive and decode MeshCore, Meshtastic and MeshCom LoRa packets, in simple Python,
+with a cheap RTL-SDR dongle.
 
 ```bash
 python3 -m pip install -r requirements.txt
@@ -10,15 +11,39 @@ python3 -m pip install -r requirements.txt
 
 | Protocol | Decode packets | Receive over the air |
 | --- | --- | --- |
-| MeshCore | done: `meshcore_decode.py` | planned |
-| Meshtastic | done: `meshtastic_decode.py` | planned |
-| MeshCom | done: `meshcom_decode.py` | planned |
+| MeshCore | done: `meshcore_decode.py` | done: `receive.py`, tested live |
+| Meshtastic | done: `meshtastic_decode.py` | `receive.py`, only tested with simulated signals |
+| MeshCom | done: `meshcom_decode.py` | `receive.py`, only tested with simulated signals |
 | Other LoRa types | maybe | maybe |
 
-The decoders take raw packets as hex, as arguments or one per line on stdin.
-There is no radio reception in this project yet.
+## Receiving
 
-## Usage
+Needs an RTL-SDR dongle, an antenna for the right band and the `rtl_sdr` program
+(package `rtl-sdr` on Debian and Ubuntu).
+
+```bash
+python3 receive.py                        # all three protocols at once
+python3 receive.py meshcore --json        # one protocol, as JSON
+python3 receive.py meshcore=869.5/62.5/8  # other radio settings: MHz/kHz/spreading factor
+python3 receive.py --file recording.cu8 --center 433.6   # a recording made by rtl_sdr
+```
+
+The defaults are for the 433 MHz band. There is no standard MeshCore setting for
+it, so check what your own network uses:
+
+| Protocol | Frequency | Bandwidth | Spreading factor |
+| --- | --- | --- | --- |
+| MeshCore | 433.875 MHz | 62.5 kHz | 8 |
+| Meshtastic (LongFast, EU_433) | 433.875 MHz | 250 kHz | 11 |
+| MeshCom | 433.175 MHz | 250 kHz | 11 |
+
+All channels must fit within about 1.8 MHz. The clock error of the dongle is
+corrected automatically. `PLL not locked!` from `rtl_sdr` can usually be ignored.
+Damaged packets are only mentioned on stderr.
+
+## Decoding
+
+The decoders take raw packets as hex, as arguments or one per line on stdin.
 
 ```bash
 # MeshCore: the public channel is built in
@@ -53,7 +78,7 @@ with `python3 keystore.py --init`, then edit `~/.config/loramesh-sniffer/keys.js
 }
 ```
 
-Both decoders read it automatically; `--keys FILE` uses another file. The keys
+`receive.py` and both decoders read it automatically; `--keys FILE` uses another file. The keys
 are stored as plain text, so never commit or share this file. Keys given with
 `-c`, `-k` and `-u` are used as well, but are not saved.
 
@@ -68,8 +93,8 @@ protocol:
 
 `raw` is the original packet in hex, so it can be decoded again later, for
 example with a key you didn't have before. The contents of `packet` depend on the
-protocol, but `type` and `payload` are always there. `received_at` and `radio`
-are reserved for packets received over the air.
+protocol, but `type` and `payload` are always there. `receive.py` adds `received_at`
+(UTC, not when reading a file) and `radio` (`freq_mhz`, `bw_khz`, `sf`, `snr_db`).
 
 The output can contain other people's messages, names and positions. Think twice
 before sharing it.
@@ -87,7 +112,10 @@ Run them with `python3 -m unittest`.
   neighbor info, waypoint and paxcounter are decoded. Other types are shown as hex.
 - MeshCom packets with a wrong checksum are shown, but marked. Compressed
   LoRa-APRS positions and neighbor reports are shown as text.
-- The decoders have not been tested on live radio traffic yet.
+- Live reception has been tested with MeshCore only, with two boards close to the
+  dongle: all 16 packets sent were received. Weak signals were only simulated.
+- `receive.py` gives no signal strength (RSSI), because the dongle isn't calibrated,
+  and ignores packets sent without a checksum.
 
 ## Credits
 
@@ -98,6 +126,11 @@ Run them with `python3 -m unittest`.
   test ideas. Based on commit `c4e2dd298193bfa58076bdf49f11f8db7b5c5a81`.
   Changes: rewritten in Python around field tables, and field types aligned with
   the official definitions (traceroute node IDs are fixed32, not varint).
+  `lora_demod.py` is a Python port of its LoRa demodulator (`lora.c`), with a new
+  search for the start of a packet.
+- **[gr-lora_sdr](https://github.com/tapparelj/gr-lora_sdr)**, Copyright 2022
+  Tapparel Joachim @EPFL, TCL, GPL-3.0-or-later. The demodulator in
+  meshtastic-sniffer is based on it, and so is ours.
 - **[Meshtastic](https://github.com/meshtastic)**: the protocol, firmware and
   protobuf definitions. Test packets were generated with its Python package.
 - **[MeshCore](https://github.com/meshcore-dev/MeshCore)**: `meshcore_decode.py`
@@ -116,7 +149,8 @@ affiliated with any of the projects above.
 ## License
 
 Copyright (c) 2026 loramesh-sniffer contributors. Portions copyright (c) 2026
-CEMAXECUTER LLC and copyright (c) 2024 icssw.org (see Credits).
+CEMAXECUTER LLC, copyright 2022 Tapparel Joachim @EPFL, TCL, and copyright (c) 2024
+icssw.org (see Credits).
 
 This program is free software: you can redistribute it and/or modify it under
 the terms of the GNU General Public License as published by the Free Software

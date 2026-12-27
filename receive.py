@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 loramesh-sniffer contributors
+"""Receive MeshCore, Meshtastic and MeshCom packets with an RTL-SDR dongle.
+
+    receive.py                        listen to all three at once (433 MHz defaults)
+    receive.py meshcore --json        one protocol, one JSON object per line
+    receive.py meshcore=868.0/62.5/8  other radio settings: MHz/kHz/spreading factor
+    receive.py --file x.cu8 --center 433.6     read a recording instead
+"""
+import argparse
+import json
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+import numpy as np
+
+import keystore
+import meshcom_decode
+import meshcore_decode
+import meshtastic_decode
+from lora_common import envelope
+from lora_demod import OS, Demodulator
+
+# MHz, kHz, spreading factor
+DEFAULTS = {
+    "meshcore": (433.875, 62.5, 8),
+    "meshtastic": (433.875, 250, 11),  # LongFast, region EU_433
+    "meshcom": (433.175, 250, 11),
+}
+BLOCKS_PER_SECOND = 10
+
+
+class Channelizer:
+    """Cuts narrow channels out of a wide recording, by filtering in the frequency domain."""
+
+    def __init__(self, rate, center_hz, channels):
+        self.hop = rate // BLOCKS_PER_SECOND
+        self.overlap = self.hop // 4
+        self.size = self.hop + self.overlap
+        self.tail = np.zeros(self.overlap, np.complex64)
+        self.blocks = 0
+        self.plans = []
+        for freq_hz, bw in channels:
+            out_rate = bw * OS
+            if rate % out_rate or self.size * out_rate % rate or self.overlap * out_rate % rate:
+                raise ValueError(f"sample rate {rate} does not fit a bandwidth of {bw / 1000:g} kHz")
+            shift = round((freq_hz - center_hz) * self.size / rate)
+            if abs(freq_hz - center_hz) + bw > rate / 2:
+                raise ValueError(f"{freq_hz / 1e6:g} MHz is too far from {center_hz / 1e6:g} MHz")
+            count = self.size * out_rate // rate
+            bins = np.fft.fftfreq(count, 1 / count).astype(int)
+            # Flat up to 0.85 bandwidths from the centre, then a soft edge up to 1.0.
+            edge = np.clip((np.abs(bins) * rate / self.size / bw - 0.85) / 0.15, 0, 1)
+            taper = (np.cos(np.pi * edge) + 1) / 2 * count / self.size
+            self.plans.append((shift, (bins + shift) % self.size, taper,
+                               self.overlap * out_rate // rate))
+
+    def process(self, samples):
+        """Takes exactly `hop` samples, returns one array per channel."""
+        block = np.concatenate((self.tail, samples))
+        self.tail = block[-self.overlap:]
+        spectrum = np.fft.fft(block)
+        out = []
+        for shift, bins, taper, skip in self.plans:
+            turns = shift * self.hop * self.blocks % self.size / self.size
+            out.append(np.fft.ifft(spectrum[bins] * taper)[skip:] * np.exp(-2j * np.pi * turns))
+        self.blocks += 1
+        return out
+
+
+def pick_center(channels, rate):
+    """A tuning frequency covering all channels, none of them on the dongle's centre spike."""
+    low = min(f - bw for f, bw in channels)
+    high = max(f + bw for f, bw in channels)
+    middle = round((low + high) / 2, -3)
+    for step in range(0, int(rate / 2), 25000):
+        for center in (middle + step, middle - step):
+            if (all(abs(f - center) > bw for f, bw in channels)
+                    and max(high - center, center - low) < rate * 0.45):
+                return int(center)
+    raise ValueError("the channels are too far apart for one dongle")
+
+
+def parse_target(text):
+    name, _, radio = text.partition("=")
+    if name not in DEFAULTS:
+        raise argparse.ArgumentTypeError(f"unknown protocol {name!r}; choose from {', '.join(DEFAULTS)}")
+    if not radio:
+        return name, *DEFAULTS[name]
+    try:
+        freq, bw, sf = radio.split("/")
+        freq, bw, sf = float(freq), float(bw), int(sf)
+    except ValueError:
+        raise argparse.ArgumentTypeError("radio settings must look like 433.875/62.5/8")
+    if bw not in (62.5, 125, 250, 500) or not 7 <= sf <= 12 or not 24 < freq < 1766:
+        raise argparse.ArgumentTypeError("supported: 62.5, 125, 250 or 500 kHz, and SF 7 to 12")
+    return name, freq, bw, sf
+
+
+def load_decoders(keys):
+    core = {"Public": meshcore_decode.PUBLIC_KEY,
+            **meshcore_decode.channels_from_store(keystore.load("meshcore", keys))}
+    tastic = (meshtastic_decode.channels_from_store(keystore.load("meshtastic", keys))
+              + meshtastic_decode.default_channels())
+    return {
+        "meshcore": (lambda raw: meshcore_decode.decode(raw, core), meshcore_decode.format_packet),
+        "meshtastic": (lambda raw: meshtastic_decode.decode(raw, tastic),
+                       meshtastic_decode.format_packet),
+        "meshcom": (meshcom_decode.decode, meshcom_decode.format_packet),
+    }
+
+
+def read_blocks(stream, size):
+    """Yield complex samples from unsigned 8-bit I/Q; the end is padded with silence."""
+    while data := stream.read(2 * size):
+        raw = np.frombuffer(data[:len(data) & ~1], np.uint8).astype(np.float32)
+        raw = (raw - 127.5) / 128
+        block = raw[::2] + 1j * raw[1::2]
+        yield block if len(block) == size else np.pad(block, (0, size - len(block)))
+
+
+def receive(stream, rate, center_hz, targets, on_frame):
+    """Call on_frame(target, frame, seconds since the first sample) for each packet."""
+    channels = [(round(freq * 1e6), round(bw * 1000)) for _, freq, bw, _ in targets]
+    splitter = Channelizer(rate, center_hz, channels)
+    demods = [Demodulator(t[3], bw, freq) for t, (freq, bw) in zip(targets, channels)]
+
+    def feed(block):
+        for target, demod, samples in zip(targets, demods, splitter.process(block)):
+            for frame in demod.feed(samples):
+                on_frame(target, frame, frame.start / (demod.bw * OS))
+    for block in read_blocks(stream, splitter.hop):
+        feed(block)
+    feed(np.zeros(splitter.hop, np.complex64))  # flush a packet at the very end
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("target", nargs="*", type=parse_target, metavar="PROTOCOL[=MHZ/KHZ/SF]",
+                    help="meshcore, meshtastic or meshcom (default: all three)")
+    ap.add_argument("--json", action="store_true", help="print one JSON object per line")
+    keystore.add_option(ap)
+    ap.add_argument("-g", "--gain", type=float, default=49, help="dongle gain in dB, 0 = automatic (default: 49)")
+    ap.add_argument("-d", "--device", default="0", help="dongle number (default: 0)")
+    ap.add_argument("--rate", type=int, default=2_000_000, help="samples per second (default: 2000000)")
+    ap.add_argument("--center", type=float, metavar="MHZ", help="frequency to tune to (default: automatic)")
+    ap.add_argument("--file", help="read a recording made by rtl_sdr; needs --center")
+    args = ap.parse_args()
+    if args.file and args.center is None:
+        ap.error("--file needs --center, the frequency the recording was tuned to")
+    targets = args.target or [(name, *radio) for name, radio in DEFAULTS.items()]
+    channels = [(round(freq * 1e6), round(bw * 1000)) for _, freq, bw, _ in targets]
+    try:
+        decoders = load_decoders(args.keys)
+        center = round(args.center * 1e6) if args.center else pick_center(channels, args.rate)
+        Channelizer(args.rate, center, channels)  # check the settings before starting
+    except ValueError as e:
+        ap.error(str(e))
+    for name, freq, bw, sf in targets:
+        print(f"listening for {name}: {freq:g} MHz, {bw:g} kHz, SF{sf}", file=sys.stderr)
+
+    started = None
+
+    def on_frame(target, frame, seconds):
+        name, freq, bw, sf = target
+        radio = {"freq_mhz": freq, "bw_khz": bw, "sf": sf, "snr_db": frame.snr_db}
+        what = f"{name}: {len(frame.payload)} bytes, SNR {frame.snr_db} dB"
+        if not frame.crc_ok:  # also skips packets sent without a checksum: often just noise
+            print(f"skipped a damaged packet ({what})", file=sys.stderr)
+            return
+        when = None
+        if started is not None:
+            when = datetime.fromtimestamp(started + seconds, timezone.utc).isoformat(
+                timespec="milliseconds").replace("+00:00", "Z")
+        decode, format_packet = decoders[name]
+        try:
+            packet = decode(frame.payload)
+        except ValueError as e:
+            print(f"not a valid packet: {e} ({what}): {frame.payload.hex()}", file=sys.stderr)
+            return
+        if args.json:
+            print(json.dumps(envelope(name, frame.payload, packet, when, radio), ensure_ascii=False), flush=True)
+        else:
+            print(f"--- {when or f'{seconds:.2f} s'}  {what}\n{format_packet(packet)}\n", flush=True)
+
+    if args.file:
+        try:
+            with open(args.file, "rb") as f:
+                receive(f, args.rate, center, targets, on_frame)
+        except OSError as e:
+            ap.error(str(e))
+        return 0
+    try:
+        # rtl_sdr's own messages go to the terminal, so that problems are visible.
+        radio = subprocess.Popen(["rtl_sdr", "-d", args.device, "-f", str(center),
+                                  "-s", str(args.rate), "-g", str(args.gain), "-"],
+                                 stdout=subprocess.PIPE)
+    except FileNotFoundError:
+        ap.error("rtl_sdr not found; install the rtl-sdr package")
+    try:
+        first = radio.stdout.read(2)
+        started = time.time()
+        if first:
+            radio.stdout.read(2 * args.rate // BLOCKS_PER_SECOND - 2)
+            started += 1 / BLOCKS_PER_SECOND
+            receive(radio.stdout, args.rate, center, targets, on_frame)
+    finally:
+        radio.terminate()
+        radio.wait()
+    print("error: the dongle stopped sending samples", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

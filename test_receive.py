@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 loramesh-sniffer contributors
+import argparse
+import io
+import unittest
+
+import numpy as np
+
+from lora_demod import OS, Demodulator
+from lora_test_signal import modulate
+from receive import DEFAULTS, parse_target, pick_center, receive
+
+FREQ = 433.875e6
+
+
+def noisy(samples, snr_db, rng):
+    """Add noise; the SNR is measured in the LoRa bandwidth."""
+    level = 10 ** (-snr_db / 20) * (OS / 2) ** 0.5
+    return samples + level * (rng.normal(size=len(samples)) + 1j * rng.normal(size=len(samples)))
+
+
+def demodulate(samples, sf, bw, pieces=1):
+    demod = Demodulator(sf, bw, FREQ)
+    return [f for part in np.array_split(samples, pieces) for f in demod.feed(part)]
+
+
+class DemodulatorTest(unittest.TestCase):
+    def setUp(self):
+        self.rng = np.random.default_rng(1)
+
+    def check(self, sf, bw, cr=5, snr=10, offset=0.0, pieces=1, **options):
+        payload = self.rng.bytes(40)
+        samples = modulate(payload, sf, bw, OS * bw, cr, offset_hz=offset, delay=0.05,
+                           clock_ppm=offset / FREQ * 1e6, **options)
+        samples = np.concatenate((samples, np.zeros(6 * OS << sf)))
+        frames = demodulate(noisy(samples, snr, self.rng), sf, bw, pieces)
+        self.assertEqual([f.payload for f in frames], [payload])
+        return frames[0]
+
+    def test_settings(self):
+        for sf, bw, cr in ((7, 62500, 5), (8, 62500, 6), (9, 125000, 7), (11, 250000, 6),
+                           (12, 125000, 8)):
+            with self.subTest(sf=sf, bw=bw, cr=cr):
+                frame = self.check(sf, bw, cr)
+                self.assertTrue(frame.crc_ok)
+                self.assertEqual(frame.cr, cr)
+                self.assertAlmostEqual(frame.snr_db, 10, delta=2)
+
+    def test_off_frequency(self):
+        for offset in (-28000, -16000, 5000, 28000):
+            with self.subTest(offset=offset):
+                self.assertAlmostEqual(self.check(8, 62500, offset=offset).offset_hz, offset, delta=60)
+
+    def test_weak(self):
+        self.assertTrue(self.check(8, 62500, snr=-5, preamble=16).crc_ok)
+
+    def test_sync_word_and_small_pieces(self):
+        self.assertEqual(self.check(8, 62500, sync_word=0x2B, pieces=50).sync_word, 0x2B)
+
+    def test_without_checksum(self):
+        self.assertIsNone(self.check(8, 62500, has_crc=False).crc_ok)
+
+    def test_noise(self):
+        noise = noisy(np.zeros(OS * 62500 * 5), 0, self.rng)
+        self.assertEqual(demodulate(noise, 8, 62500, 20), [])
+
+
+class ReceiveTest(unittest.TestCase):
+    def test_all_protocols_at_once(self):
+        rate, center = 2_000_000, 433_525_000
+        rng = np.random.default_rng(2)
+        targets = [(name, *radio) for name, radio in DEFAULTS.items()]
+        samples = 0.01 * (rng.normal(size=2 * rate) + 1j * rng.normal(size=2 * rate))
+        sent = {}
+        for i, (name, freq, bw, sf) in enumerate(targets):
+            sent[name] = rng.bytes(20)
+            part = modulate(sent[name], sf, bw * 1000, rate, offset_hz=freq * 1e6 - center + 3000)
+            at = 200_000 + i * 600_000
+            samples[at:at + len(part)] += 0.2 * part
+        iq = np.stack((samples.real, samples.imag), 1).ravel() * 128 + 127.5
+        got = []
+        receive(io.BytesIO(iq.round().clip(0, 255).astype(np.uint8).tobytes()), rate, center,
+                targets, lambda target, frame, seconds: got.append((target[0], frame, seconds)))
+        self.assertEqual({name: f.payload for name, f, _ in got}, sent)
+        self.assertEqual(len(got), 3)
+        for i, (_, frame, seconds) in enumerate(got):
+            self.assertTrue(frame.crc_ok)
+            self.assertAlmostEqual(seconds, 0.1 + 0.3 * i, delta=0.02)
+
+    def test_pick_center(self):
+        channels = [(433_875_000, 62_500), (433_875_000, 250_000), (433_175_000, 250_000)]
+        center = pick_center(channels, 2_000_000)
+        self.assertTrue(all(abs(f - center) > bw for f, bw in channels))
+        with self.assertRaises(ValueError):
+            pick_center([(433_000_000, 250_000), (868_000_000, 250_000)], 2_000_000)
+
+    def test_parse_target(self):
+        self.assertEqual(parse_target("meshcom"), ("meshcom", 433.175, 250, 11))
+        self.assertEqual(parse_target("meshcore=869.5/125/10"), ("meshcore", 869.5, 125.0, 10))
+        for bad in ("lora", "meshcore=869.5", "meshcore=869.5/100/10", "meshcore=869.5/125/13"):
+            with self.subTest(bad=bad), self.assertRaises(argparse.ArgumentTypeError):
+                parse_target(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()
