@@ -34,6 +34,29 @@ python3 meshtastic_decode.py -u 'https://meshtastic.org/e/#...' < packets.txt
 python3 meshcom_decode.py < packets.txt
 ```
 
+### Your own channels
+
+Put the keys of your own MeshCore and Meshtastic channels in a key file, so they
+don't end up in your shell history. Create an empty one that only you can read
+with `python3 keystore.py --init`, then edit `~/.config/loramesh-sniffer/keys.json`:
+
+```json
+{
+  "meshcore": {
+    "hashtags": ["#test"],
+    "channels": {"MyGroup": "<hex key>"}
+  },
+  "meshtastic": {
+    "channels": {"MyChannel": "<base64 key>"},
+    "urls": ["https://meshtastic.org/e/#..."]
+  }
+}
+```
+
+Both decoders read it automatically; `--keys FILE` uses another file. The keys
+are stored as plain text, so never commit or share this file. Keys given with
+`-c`, `-k` and `-u` are used as well, but are not saved.
+
 Add `--json` for one JSON object per line. Run the tests with `python3 -m unittest`.
 
 ## Limits

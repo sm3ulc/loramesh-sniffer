@@ -18,6 +18,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+import keystore
 from lora_common import DecodeError, clean_text, run, timestamp
 
 ROUTES = ["TRANSPORT_FLOOD", "FLOOD", "DIRECT", "TRANSPORT_DIRECT"]
@@ -68,6 +69,21 @@ def hashtag_key(name):
 
 def channel_hash(key):
     return hashlib.sha256(key).digest()[0]
+
+
+def hashtag_channel(name):
+    name = "#" + name.lstrip("#")
+    return name, hashtag_key(name)
+
+
+def channels_from_store(section):
+    channels = dict(hashtag_channel(name) for name in section["hashtags"])
+    for name, text in section["channels"].items():
+        try:
+            channels[name] = parse_key(text)
+        except argparse.ArgumentTypeError as e:
+            raise keystore.KeyStoreError(f"key file: MeshCore channel {name!r}: {e}")
+    return channels
 
 
 def decrypt(key, mac, ciphertext):
@@ -276,13 +292,15 @@ def main():
                     help="hashtag channel to decrypt (repeatable; quote the #)")
     ap.add_argument("-k", "--key", action="append", default=[], type=parse_key, metavar="HEX",
                     help="private channel key to decrypt with (repeatable)")
+    keystore.add_option(ap)
     ap.add_argument("--json", action="store_true", help="print one JSON object per line")
     args = ap.parse_args()
 
-    channels = {"Public": PUBLIC_KEY}
-    for name in args.channel:
-        name = "#" + name.lstrip("#")
-        channels[name] = hashtag_key(name)
+    try:
+        stored = channels_from_store(keystore.load("meshcore", args.keys))
+    except keystore.KeyStoreError as e:
+        ap.error(str(e))
+    channels = {"Public": PUBLIC_KEY, **stored, **dict(map(hashtag_channel, args.channel))}
     for key in args.key:
         channels[f"key:{key.hex()[:8]}"] = key
 

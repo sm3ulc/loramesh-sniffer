@@ -28,6 +28,7 @@ from functools import reduce
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+import keystore
 from lora_common import DecodeError, clean_text, run, timestamp
 
 BROADCAST = 0xFFFFFFFF
@@ -259,6 +260,13 @@ def expand_key(key):
     return key
 
 
+def decode_key(text):
+    """Key in base64, as shown in the Meshtastic app, or in hex."""
+    if len(text) in (32, 64) and all(c in "0123456789abcdefABCDEF" for c in text):
+        return bytes.fromhex(text)
+    return expand_key(base64.b64decode(text, validate=True))
+
+
 def channel_hash(name, key):
     return reduce(lambda a, b: a ^ b, name.encode() + key, 0)
 
@@ -283,6 +291,21 @@ def channels_from_url(url):
         raise ValueError(f"invalid channel link: {e}")
     if not channels:
         raise ValueError("no channels in link")
+    return channels
+
+
+def channels_from_store(section):
+    channels = []
+    for name, key in section["channels"].items():
+        try:
+            channels.append((name, decode_key(key)))
+        except ValueError as e:
+            raise keystore.KeyStoreError(f"key file: Meshtastic channel {name!r}: {e}")
+    for i, url in enumerate(section["urls"], 1):
+        try:
+            channels += channels_from_url(url)
+        except ValueError as e:
+            raise keystore.KeyStoreError(f"key file: Meshtastic url {i}: {e}")
     return channels
 
 
@@ -406,9 +429,7 @@ def parse_channel(text):
     try:
         if not sep:
             raise ValueError("expected NAME:KEY")
-        if len(key) in (32, 64) and all(c in "0123456789abcdefABCDEF" for c in key):
-            return name, bytes.fromhex(key)
-        return name, expand_key(base64.b64decode(key, validate=True))
+        return name, decode_key(key)
     except ValueError as e:
         raise argparse.ArgumentTypeError(str(e))
 
@@ -428,9 +449,14 @@ def main():
                                              "app, or hex (repeatable)")
     ap.add_argument("-u", "--url", action="append", default=[], type=parse_url,
                     help="channel share link (repeatable; quote it)")
+    keystore.add_option(ap)
     ap.add_argument("--json", action="store_true", help="print one JSON object per line")
     args = ap.parse_args()
-    channels = args.channel + [c for url in args.url for c in url] + default_channels()
+    try:
+        stored = channels_from_store(keystore.load("meshtastic", args.keys))
+    except keystore.KeyStoreError as e:
+        ap.error(str(e))
+    channels = args.channel + [c for url in args.url for c in url] + stored + default_channels()
     return run(args.packet, lambda raw: decode(raw, channels), format_packet, args.json)
 
 
