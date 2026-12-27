@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# radio recordings
+*.cu8
+*.cs8
+*.cs16
+*.cf32
+*.iq
+
+# local notes, keys and settings
+.env
+*.key
+*.keys
+.claude/settings.local.json
