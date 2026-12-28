@@ -41,6 +41,27 @@ All channels must fit within about 1.8 MHz. The clock error of the dongle is
 corrected automatically. `PLL not locked!` from `rtl_sdr` can usually be ignored.
 Damaged packets are only mentioned on stderr.
 
+### Weak signals
+
+LoRa packets can be read even when they are weaker than the noise. To find the
+limit, more and more noise was added to recordings of real packets:
+
+| MeshCore (62.5 kHz, SF8) | Read | Meshtastic (250 kHz, SF11) | Read |
+| --- | --- | --- | --- |
+| -5 dB SNR | 88 of 88 | -13 dB SNR | 15 of 15 |
+| -7 dB | 81 of 88 | -15 dB | 14 of 15 |
+| -8 dB | 60 of 88 | -17 dB | 12 of 15 |
+| -9 dB | 28 of 88 | -18 dB | 4 of 15 |
+| -10 dB | 0 of 88 | -19 dB | 0 of 15 |
+
+Only 2 different MeshCore and 3 different Meshtastic packets were used, so the
+numbers are rough, above all for Meshtastic.
+
+Live MeshCore tests agree. With the transmitter at low power or inside metal pots,
+and the dongle's gain turned down, every packet was read down to about -5 dB SNR.
+At -9 to -10.5 dB none of 8 were: 7 were noticed but damaged. Weak MeshCom signals
+have not been tested; they use the same bandwidth and spreading factor as Meshtastic.
+
 ## Decoding
 
 The decoders take raw packets as hex, as arguments or one per line on stdin.
@@ -114,7 +135,8 @@ Run them with `python3 -m unittest`.
   LoRa-APRS positions and neighbor reports are shown as text.
 - Live reception has been tested with all three protocols, with two boards close to
   the dongle: all 23 MeshCore packets, 7 Meshtastic and 6 MeshCom messages sent in the
-  final tests were received. Weak signals were only simulated.
+  final tests were received. For weak signals, see above. Long distances and
+  interference have not been tested.
 - `receive.py` gives no signal strength (RSSI), because the dongle isn't calibrated,
   and ignores packets sent without a checksum.
 
