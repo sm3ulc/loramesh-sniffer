@@ -33,12 +33,16 @@ DEFAULTS = {
     "meshcom": (433.175, 250, 11),
 }
 BLOCKS_PER_SECOND = 10
+# How much to keep on each side of a channel's centre, in bandwidths: all of it up to the
+# first number, nothing above the second. Wide enough for a dongle that is far off frequency,
+# or, if its clock error is known, narrow enough to keep neighbouring channels out.
+WIDE, NARROW = (0.85, 1.0), (0.55, 0.65)
 
 
 class Channelizer:
     """Cuts narrow channels out of a wide recording, by filtering in the frequency domain."""
 
-    def __init__(self, rate, center_hz, channels):
+    def __init__(self, rate, center_hz, channels, passband=WIDE):
         self.hop = rate // BLOCKS_PER_SECOND
         self.overlap = self.hop // 4
         self.size = self.hop + self.overlap
@@ -54,8 +58,8 @@ class Channelizer:
                 raise ValueError(f"{freq_hz / 1e6:g} MHz is too far from {center_hz / 1e6:g} MHz")
             count = self.size * out_rate // rate
             bins = np.fft.fftfreq(count, 1 / count).astype(int)
-            # Flat up to 0.85 bandwidths from the centre, then a soft edge up to 1.0.
-            edge = np.clip((np.abs(bins) * rate / self.size / bw - 0.85) / 0.15, 0, 1)
+            flat, end = passband
+            edge = np.clip((np.abs(bins) * rate / self.size / bw - flat) / (end - flat), 0, 1)
             taper = (np.cos(np.pi * edge) + 1) / 2 * count / self.size
             self.plans.append((shift, (bins + shift) % self.size, taper,
                                self.overlap * out_rate // rate))
@@ -139,18 +143,23 @@ def read_blocks(stream, size):
         yield block if len(block) == size else np.pad(block, (0, size - len(block)))
 
 
-def receive(blocks, rate, center_hz, targets, on_frame, ppm=0.0):
+def receive(blocks, rate, center_hz, targets, on_frame, ppm=None):
     """Call on_frame(target, frame, seconds since the first sample) for each packet.
 
-    blocks: arrays of rate // BLOCKS_PER_SECOND complex samples."""
-    channels = find_channels(targets, ppm)
-    splitter = Channelizer(rate, center_hz, channels)
+    blocks: arrays of rate // BLOCKS_PER_SECOND complex samples.
+    ppm: the clock error of the dongle, or None if it isn't known."""
+    channels = find_channels(targets, ppm or 0)
+    passband = WIDE if ppm is None else NARROW
+    splitter = Channelizer(rate, center_hz, channels, passband)
+    # The filter removes noise too, which would make signals look stronger than they are.
+    correction = 10 * float(np.log10(sum(passband) / 2))
     demods = [Demodulator(t[3], bw, t[1] * 1e6, seen - t[1] * 1e6)
               for t, (seen, bw) in zip(targets, channels)]
 
     def feed(block):
         for target, demod, samples in zip(targets, demods, splitter.process(block)):
             for frame in demod.feed(samples):
+                frame.snr_db = round(frame.snr_db + correction, 1)
                 on_frame(target, frame, frame.start / (demod.bw * OS))
     for block in blocks:
         feed(block)
@@ -176,8 +185,9 @@ def main():
     keystore.add_option(ap)
     ap.add_argument("-g", "--gain", type=float, default=49, help="gain in dB, 0 = automatic (default: 49, or the most the radio can do)")
     ap.add_argument("-d", "--device", default="0", help="dongle number (default: 0)")
-    ap.add_argument("--ppm", type=parse_ppm, default=0.0,
-                    help="clock error of the dongle, positive if it runs fast, as in rtl_test -p (default: 0)")
+    ap.add_argument("--ppm", type=parse_ppm,
+                    help="clock error of the dongle, positive if it runs fast, as in rtl_test -p; "
+                         "also keeps neighbouring channels out better")
     ap.add_argument("--rate", type=int, default=2_000_000, help="samples per second (default: 2000000)")
     ap.add_argument("--center", type=float, metavar="MHZ", help="frequency to tune to (default: automatic)")
     source = ap.add_mutually_exclusive_group()
@@ -188,7 +198,7 @@ def main():
     if args.file and args.center is None:
         ap.error("--file needs --center, the frequency the recording was tuned to")
     targets = args.target or [(name, *radio) for name, radio in DEFAULTS.items()]
-    channels = find_channels(targets, args.ppm)
+    channels = find_channels(targets, args.ppm or 0)
     try:
         decoders = load_decoders(args.keys)
         center = round(args.center * 1e6) if args.center else pick_center(channels, args.rate)

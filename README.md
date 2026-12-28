@@ -46,6 +46,12 @@ above about 35 ppm make most packets look damaged. Give the error with `--ppm`, 
 example `--ppm 38`. It is positive if the dongle runs fast, as in `rtl_test -p`, which
 can measure it. The same value works on every band.
 
+With `--ppm` the receiver also filters each channel more tightly. Without it, a packet
+can be lost if a stronger one is sent at the same time on the channel right next to
+it. This works best if the value is about right, but is no guarantee. The price is
+that senders more than about a quarter of the bandwidth off frequency may be missed.
+If you know that your dongle is accurate, use `--ppm 0`.
+
 ### Other radios
 
 `--soapy` uses any radio supported by [SoapySDR](https://github.com/pothosware/SoapySDR),

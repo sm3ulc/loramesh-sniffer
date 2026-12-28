@@ -121,6 +121,42 @@ class ReceiveTest(unittest.TestCase):
                 if bw == 62.5:  # too far off to be corrected automatically
                     self.assertFalse([f for f in run(0) if f.crc_ok])
 
+    def test_neighbouring_channel(self):
+        rate, center, bw = 1_000_000, 869_657_000, 62_500
+        rng = np.random.default_rng(4)
+        targets = [("low", 869.49375, 62.5, 8), ("high", 869.55625, 62.5, 8)]
+        samples = 0.01 * (rng.normal(size=rate) + 1j * rng.normal(size=rate))
+        sent = {}
+        for (name, freq, _, sf), at, level in zip(targets, (30_000, 40_000), (0.09, 0.28)):
+            sent[name] = rng.bytes(60)
+            part = modulate(sent[name], sf, bw, rate, preamble=16, offset_hz=freq * 1e6 - center)
+            samples[at:at + len(part)] += level * part  # the higher one is 10 dB stronger
+
+        def run(ppm):
+            got = []
+            blocks = samples.reshape(10, -1)
+            receive(blocks, rate, center, targets, lambda target, frame, seconds: got.append(
+                (target[0], frame.payload)) if frame.crc_ok else None, ppm)
+            return got
+        self.assertIn(("low", sent["low"]), run(0))
+        self.assertIn(("high", sent["high"]), run(0))
+        self.assertIn(("high", sent["high"]), run(None))
+
+    def test_signal_to_noise_ratio(self):
+        rate, center, freq = 1_000_000, 869_657_000, 869.49375
+        rng = np.random.default_rng(5)
+        part = modulate(bytes(60), 8, 62500, rate, preamble=16, offset_hz=freq * 1e6 - center)
+        part = np.concatenate((part, np.zeros(-len(part) % (rate // 10) + rate // 10)))
+        level = 10 ** (-10 / 20) * (rate / 62500 / 2) ** 0.5  # 10 dB within the bandwidth
+        samples = part + level * (rng.normal(size=len(part)) + 1j * rng.normal(size=len(part)))
+        for ppm in (None, 0):
+            with self.subTest(ppm=ppm):
+                got = []
+                receive(samples.reshape(-1, rate // 10), rate, center, [("x", freq, 62.5, 8)],
+                        lambda target, frame, seconds: got.append(frame.snr_db), ppm)
+                self.assertEqual(len(got), 1)
+                self.assertAlmostEqual(got[0], 10, delta=1.5)
+
     def test_parse_ppm(self):
         self.assertEqual(parse_ppm("-1.5"), -1.5)
         for bad in ("fast", "nan", "869"):
