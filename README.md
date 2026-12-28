@@ -84,6 +84,14 @@ Rates must be a multiple of 500000. The higher the rate, the faster the computer
 be; `samples lost` means that it can't keep up, and listening to fewer protocols helps.
 So far, only an RTL-SDR dongle has been tested through SoapySDR.
 
+To do, when the hardware is available: check reception, sample rate, gain and lost
+samples with
+
+- [ ] HackRF
+- [ ] SDRplay, with [libmirisdr-6](https://github.com/BertoldVdb/libmirisdr-6), an open
+      driver with its own SoapySDR module (`--soapy driver=mirisdr`)
+- [ ] Airspy
+
 ### Weak signals
 
 LoRa packets can be read even when they are weaker than the noise. To find the
