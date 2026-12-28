@@ -52,6 +52,20 @@ it. This works best if the value is about right, but is no guarantee. The price 
 that senders more than about a quarter of the bandwidth off frequency may be missed.
 If you know that your dongle is accurate, use `--ppm 0`.
 
+### 868 MHz
+
+The dongle covers 868 MHz too, with an antenna for that band. Meshtastic (LongFast,
+EU_868) and MeshCom (country setting 868) share a channel. For MeshCore, use your own
+network's frequency:
+
+```bash
+python3 receive.py --ppm 50 meshtastic=869.525/250/11
+python3 receive.py --ppm 50 meshcom=869.525/250/11
+python3 receive.py --ppm 50 meshcore=869.61875/62.5/8
+```
+
+Replace 50 with the clock error of your own dongle.
+
 ### Other radios
 
 `--soapy` uses any radio supported by [SoapySDR](https://github.com/pothosware/SoapySDR),
@@ -166,6 +180,9 @@ Run them with `python3 -m unittest`.
   the dongle: all 23 MeshCore packets, 7 Meshtastic and 6 MeshCom messages sent in the
   final tests were received. For weak signals, see above. Long distances and
   interference have not been tested.
+- On 868 MHz, all three protocols have been received live, but only at close range from
+  433 MHz boards, which send very weakly there: with `--ppm`, all 24 MeshCore packets on
+  four neighbouring channels, 7 Meshtastic and 5 MeshCom messages were read.
 - `receive.py` gives no signal strength (RSSI), because the dongle isn't calibrated,
   and ignores packets sent without a checksum.
 
