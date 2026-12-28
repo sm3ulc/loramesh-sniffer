@@ -71,6 +71,11 @@ class Channelizer:
         return out
 
 
+def find_channels(targets, ppm):
+    """(Hz, Hz) of each channel as the dongle sees it: a fast clock makes it look lower."""
+    return [(round(freq * (1e6 - ppm)), round(bw * 1000)) for _, freq, bw, _ in targets]
+
+
 def pick_center(channels, rate):
     """A tuning frequency covering all channels, none of them on the dongle's centre spike."""
     low = min(f - bw for f, bw in channels)
@@ -100,6 +105,16 @@ def parse_target(text):
     return name, freq, bw, sf
 
 
+def parse_ppm(text):
+    try:
+        ppm = float(text)
+    except ValueError:
+        ppm = None
+    if ppm is None or not -200 <= ppm <= 200:
+        raise argparse.ArgumentTypeError("the clock error must be a number from -200 to 200")
+    return ppm
+
+
 def load_decoders(keys):
     core = {"Public": meshcore_decode.PUBLIC_KEY,
             **meshcore_decode.channels_from_store(keystore.load("meshcore", keys))}
@@ -122,11 +137,12 @@ def read_blocks(stream, size):
         yield block if len(block) == size else np.pad(block, (0, size - len(block)))
 
 
-def receive(stream, rate, center_hz, targets, on_frame):
+def receive(stream, rate, center_hz, targets, on_frame, ppm=0.0):
     """Call on_frame(target, frame, seconds since the first sample) for each packet."""
-    channels = [(round(freq * 1e6), round(bw * 1000)) for _, freq, bw, _ in targets]
+    channels = find_channels(targets, ppm)
     splitter = Channelizer(rate, center_hz, channels)
-    demods = [Demodulator(t[3], bw, freq) for t, (freq, bw) in zip(targets, channels)]
+    demods = [Demodulator(t[3], bw, t[1] * 1e6, seen - t[1] * 1e6)
+              for t, (seen, bw) in zip(targets, channels)]
 
     def feed(block):
         for target, demod, samples in zip(targets, demods, splitter.process(block)):
@@ -156,6 +172,8 @@ def main():
     keystore.add_option(ap)
     ap.add_argument("-g", "--gain", type=float, default=49, help="dongle gain in dB, 0 = automatic (default: 49)")
     ap.add_argument("-d", "--device", default="0", help="dongle number (default: 0)")
+    ap.add_argument("--ppm", type=parse_ppm, default=0.0,
+                    help="clock error of the dongle, positive if it runs fast, as in rtl_test -p (default: 0)")
     ap.add_argument("--rate", type=int, default=2_000_000, help="samples per second (default: 2000000)")
     ap.add_argument("--center", type=float, metavar="MHZ", help="frequency to tune to (default: automatic)")
     ap.add_argument("--file", help="read a recording made by rtl_sdr; needs --center")
@@ -163,7 +181,7 @@ def main():
     if args.file and args.center is None:
         ap.error("--file needs --center, the frequency the recording was tuned to")
     targets = args.target or [(name, *radio) for name, radio in DEFAULTS.items()]
-    channels = [(round(freq * 1e6), round(bw * 1000)) for _, freq, bw, _ in targets]
+    channels = find_channels(targets, args.ppm)
     try:
         decoders = load_decoders(args.keys)
         center = round(args.center * 1e6) if args.center else pick_center(channels, args.rate)
@@ -200,7 +218,7 @@ def main():
     if args.file:
         try:
             with open(args.file, "rb") as f:
-                receive(f, args.rate, center, targets, on_frame)
+                receive(f, args.rate, center, targets, on_frame, args.ppm)
         except OSError as e:
             ap.error(str(e))
         return 0
@@ -217,7 +235,7 @@ def main():
         if first:
             radio.stdout.read(2 * args.rate // BLOCKS_PER_SECOND - 2)
             started += 1 / BLOCKS_PER_SECOND
-            receive(radio.stdout, args.rate, center, targets, on_frame)
+            receive(radio.stdout, args.rate, center, targets, on_frame, args.ppm)
     finally:
         stop(radio)
     print("error: the dongle stopped sending samples", file=sys.stderr)

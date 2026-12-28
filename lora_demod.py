@@ -84,11 +84,13 @@ class Demodulator:
     """Finds packets with one spreading factor and bandwidth (Hz).
 
     feed() takes complex samples at OS * bw per second, centred on the channel.
-    Signals up to almost half the bandwidth off frequency are found.
+    Signals up to almost half the bandwidth off frequency are found. If the samples
+    are centred on another frequency, to make up for a known clock error, moved_hz
+    says how much higher it is than freq_hz.
     """
 
-    def __init__(self, sf, bw, freq_hz):
-        self.sf, self.bw, self.freq = sf, bw, freq_hz
+    def __init__(self, sf, bw, freq_hz, moved_hz=0.0):
+        self.sf, self.bw, self.freq, self.moved = sf, bw, freq_hz, moved_hz
         self.n = 1 << sf
         self.sps = self.n * OS
         self.ldro = low_data_rate(sf, bw)
@@ -208,7 +210,11 @@ class Demodulator:
 
     def symbol_length(self, freq):
         """Samples per symbol. The clocks that shift the frequency also stretch the time."""
-        return self.sps * (1 - freq * self.bw / self.n / self.freq)
+        return self.sps * (1 - self.offset_hz(freq) / self.freq)
+
+    def offset_hz(self, freq):
+        """The whole frequency error, for an offset in bins."""
+        return freq * self.bw / self.n + self.moved
 
     def dechirped(self, sfd, numbers, reference, freq):
         """Symbols counted from sfd, chirp removed, corrected for drifting symbol starts."""
@@ -231,7 +237,6 @@ class Demodulator:
         sps = self.sps
         if self.window(sfd + 10.25 * sps + 1) is None:
             return None, None
-        offset_hz = freq * self.bw / self.n
         step = self.symbol_length(freq)
         begin = sfd + 2.25 * sps
 
@@ -272,7 +277,7 @@ class Demodulator:
         if has_crc:
             crc_ok = length >= 2 and crc16(payload) == int.from_bytes(data[length:length + 2], "little")
         return Frame(payload, crc_ok, self.base + first * sps, cr, self.sync_word(sfd, freq),
-                     round(snr, 1), offset_hz), end
+                     round(snr, 1), self.offset_hz(freq)), end
 
     def sync_word(self, sfd, freq):
         high, low = (round(int(self.spectrum(self.window(sfd - i * self.sps), self.down, freq)

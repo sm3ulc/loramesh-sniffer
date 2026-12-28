@@ -37,9 +37,14 @@ it, so check what your own network uses:
 | Meshtastic (LongFast, EU_433) | 433.875 MHz | 250 kHz | 11 |
 | MeshCom | 433.175 MHz | 250 kHz | 11 |
 
-All channels must fit within about 1.8 MHz. The clock error of the dongle is
-corrected automatically. `PLL not locked!` from `rtl_sdr` can usually be ignored.
-Damaged packets are only mentioned on stderr.
+All channels must fit within about 1.8 MHz. `PLL not locked!` from `rtl_sdr` can
+usually be ignored. Damaged packets are only mentioned on stderr.
+
+Small clock errors of the dongle are corrected automatically, up to almost half the
+bandwidth. On 868 MHz with a narrow channel (62.5 kHz) that may not be enough: errors
+above about 35 ppm make most packets look damaged. Give the error with `--ppm`, for
+example `--ppm 38`. It is positive if the dongle runs fast, as in `rtl_test -p`, which
+can measure it. The same value works on every band.
 
 ### Weak signals
 

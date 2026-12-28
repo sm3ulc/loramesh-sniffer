@@ -10,7 +10,7 @@ import numpy as np
 
 from lora_demod import OS, Demodulator
 from lora_test_signal import modulate
-from receive import DEFAULTS, parse_target, pick_center, receive, stop
+from receive import DEFAULTS, parse_ppm, parse_target, pick_center, receive, stop
 
 FREQ = 433.875e6
 
@@ -93,6 +93,38 @@ class ReceiveTest(unittest.TestCase):
         for i, (_, frame, seconds) in enumerate(got):
             self.assertTrue(frame.crc_ok)
             self.assertAlmostEqual(seconds, 0.1 + 0.3 * i, delta=0.02)
+
+    def test_known_clock_error(self):
+        rate, center = 2_000_000, 869_000_000
+        rng = np.random.default_rng(3)
+        for bw, sf, ppm in ((62.5, 8, 40), (62.5, 8, -40), (250, 11, 40), (250, 11, -40)):
+            freq = 869.45
+            payload = rng.bytes(60)
+            # A fast dongle sees the signal too low and too slow.
+            part = modulate(payload, sf, bw * 1000, rate, preamble=16, delay=0.05, clock_ppm=-ppm,
+                            offset_hz=freq * 1e6 - center - freq * ppm)
+            part = np.concatenate((part, np.zeros(rate // 5)))
+            samples = 0.2 * part + 0.02 * (rng.normal(size=len(part)) + 1j * rng.normal(size=len(part)))
+            iq = np.stack((samples.real, samples.imag), 1).ravel() * 128 + 127.5
+            data = iq.round().clip(0, 255).astype(np.uint8).tobytes()
+
+            def run(known):
+                got = []
+                receive(io.BytesIO(data), rate, center, [("x", freq, bw, sf)],
+                        lambda target, frame, seconds: got.append(frame), known)
+                return got
+            with self.subTest(bw=bw, ppm=ppm):
+                frames = run(ppm)
+                self.assertEqual([(f.payload, f.crc_ok) for f in frames], [(payload, True)])
+                self.assertAlmostEqual(frames[0].offset_hz, -freq * ppm, delta=200)
+                if bw == 62.5:  # too far off to be corrected automatically
+                    self.assertFalse([f for f in run(0) if f.crc_ok])
+
+    def test_parse_ppm(self):
+        self.assertEqual(parse_ppm("-1.5"), -1.5)
+        for bad in ("fast", "nan", "869"):
+            with self.subTest(bad=bad), self.assertRaises(argparse.ArgumentTypeError):
+                parse_ppm(bad)
 
     def test_stop_while_samples_are_waiting(self):
         process = subprocess.Popen(
