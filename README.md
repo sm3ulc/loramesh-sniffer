@@ -16,6 +16,10 @@ python3 -m pip install -r requirements.txt
 | MeshCom | done: `meshcom_decode.py` | done: `receive.py`, tested live |
 | Other LoRa types | maybe | maybe |
 
+Planned: support for other radios than RTL-SDR dongles (Airspy, HackRF and others)
+through [SoapySDR](https://github.com/pothosware/SoapySDR). It should stay optional, so
+that a dongle needs nothing more than `rtl_sdr`.
+
 ## Receiving
 
 Needs an RTL-SDR dongle, an antenna for the right band and the `rtl_sdr` program
