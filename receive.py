@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 loramesh-sniffer contributors
-"""Receive MeshCore, Meshtastic and MeshCom packets with an RTL-SDR dongle.
+"""Receive MeshCore, Meshtastic and MeshCom packets with an RTL-SDR dongle or another radio.
 
     receive.py                        listen to all three at once (433 MHz defaults)
     receive.py meshcore --json        one protocol, one JSON object per line
     receive.py meshcore=868.0/62.5/8  other radio settings: MHz/kHz/spreading factor
+    receive.py --soapy driver=airspy --rate 3000000   another radio, through SoapySDR
     receive.py --file x.cu8 --center 433.6     read a recording instead
 """
 import argparse
@@ -23,6 +24,7 @@ import meshcore_decode
 import meshtastic_decode
 from lora_common import envelope
 from lora_demod import OS, Demodulator
+from soapy_radio import SoapyRadio
 
 # MHz, kHz, spreading factor
 DEFAULTS = {
@@ -137,8 +139,10 @@ def read_blocks(stream, size):
         yield block if len(block) == size else np.pad(block, (0, size - len(block)))
 
 
-def receive(stream, rate, center_hz, targets, on_frame, ppm=0.0):
-    """Call on_frame(target, frame, seconds since the first sample) for each packet."""
+def receive(blocks, rate, center_hz, targets, on_frame, ppm=0.0):
+    """Call on_frame(target, frame, seconds since the first sample) for each packet.
+
+    blocks: arrays of rate // BLOCKS_PER_SECOND complex samples."""
     channels = find_channels(targets, ppm)
     splitter = Channelizer(rate, center_hz, channels)
     demods = [Demodulator(t[3], bw, t[1] * 1e6, seen - t[1] * 1e6)
@@ -148,7 +152,7 @@ def receive(stream, rate, center_hz, targets, on_frame, ppm=0.0):
         for target, demod, samples in zip(targets, demods, splitter.process(block)):
             for frame in demod.feed(samples):
                 on_frame(target, frame, frame.start / (demod.bw * OS))
-    for block in read_blocks(stream, splitter.hop):
+    for block in blocks:
         feed(block)
     feed(np.zeros(splitter.hop, np.complex64))  # flush a packet at the very end
 
@@ -170,13 +174,16 @@ def main():
                     help="meshcore, meshtastic or meshcom (default: all three)")
     ap.add_argument("--json", action="store_true", help="print one JSON object per line")
     keystore.add_option(ap)
-    ap.add_argument("-g", "--gain", type=float, default=49, help="dongle gain in dB, 0 = automatic (default: 49)")
+    ap.add_argument("-g", "--gain", type=float, default=49, help="gain in dB, 0 = automatic (default: 49, or the most the radio can do)")
     ap.add_argument("-d", "--device", default="0", help="dongle number (default: 0)")
     ap.add_argument("--ppm", type=parse_ppm, default=0.0,
                     help="clock error of the dongle, positive if it runs fast, as in rtl_test -p (default: 0)")
     ap.add_argument("--rate", type=int, default=2_000_000, help="samples per second (default: 2000000)")
     ap.add_argument("--center", type=float, metavar="MHZ", help="frequency to tune to (default: automatic)")
-    ap.add_argument("--file", help="read a recording made by rtl_sdr; needs --center")
+    source = ap.add_mutually_exclusive_group()
+    source.add_argument("--soapy", metavar="ARGS",
+                        help="use a radio through SoapySDR, for example driver=rtlsdr (see SoapySDRUtil --find)")
+    source.add_argument("--file", help="read a recording made by rtl_sdr; needs --center")
     args = ap.parse_args()
     if args.file and args.center is None:
         ap.error("--file needs --center, the frequency the recording was tuned to")
@@ -191,6 +198,7 @@ def main():
     for name, freq, bw, sf in targets:
         print(f"listening for {name}: {freq:g} MHz, {bw:g} kHz, SF{sf}", file=sys.stderr)
 
+    size = args.rate // BLOCKS_PER_SECOND
     started = None
 
     def on_frame(target, frame, seconds):
@@ -218,27 +226,32 @@ def main():
     if args.file:
         try:
             with open(args.file, "rb") as f:
-                receive(f, args.rate, center, targets, on_frame, args.ppm)
+                receive(read_blocks(f, size), args.rate, center, targets, on_frame, args.ppm)
         except OSError as e:
             ap.error(str(e))
         return 0
+    if args.soapy is not None:
+        try:
+            radio = SoapyRadio(args.soapy, args.rate, center, args.gain)
+        except ValueError as e:
+            ap.error(str(e))
+        blocks, close = radio.blocks(size), radio.close
+    else:
+        try:
+            # rtl_sdr's own messages go to the terminal, so that problems are visible.
+            process = subprocess.Popen(["rtl_sdr", "-d", args.device, "-f", str(center),
+                                        "-s", str(args.rate), "-g", str(args.gain), "-"],
+                                       stdout=subprocess.PIPE)
+        except FileNotFoundError:
+            ap.error("rtl_sdr not found; install the rtl-sdr package")
+        blocks, close = read_blocks(process.stdout, size), lambda: stop(process)
     try:
-        # rtl_sdr's own messages go to the terminal, so that problems are visible.
-        radio = subprocess.Popen(["rtl_sdr", "-d", args.device, "-f", str(center),
-                                  "-s", str(args.rate), "-g", str(args.gain), "-"],
-                                 stdout=subprocess.PIPE)
-    except FileNotFoundError:
-        ap.error("rtl_sdr not found; install the rtl-sdr package")
-    try:
-        first = radio.stdout.read(2)
+        next(blocks, None)  # the radio is still settling
         started = time.time()
-        if first:
-            radio.stdout.read(2 * args.rate // BLOCKS_PER_SECOND - 2)
-            started += 1 / BLOCKS_PER_SECOND
-            receive(radio.stdout, args.rate, center, targets, on_frame, args.ppm)
+        receive(blocks, args.rate, center, targets, on_frame, args.ppm)
     finally:
-        stop(radio)
-    print("error: the dongle stopped sending samples", file=sys.stderr)
+        close()
+    print("error: the radio stopped sending samples", file=sys.stderr)
     return 1
 
 

@@ -1,7 +1,7 @@
 # loramesh-sniffer
 
 Receive and decode MeshCore, Meshtastic and MeshCom LoRa packets, in simple Python,
-with a cheap RTL-SDR dongle.
+with a cheap RTL-SDR dongle or another radio supported by SoapySDR.
 
 ```bash
 python3 -m pip install -r requirements.txt
@@ -15,10 +15,6 @@ python3 -m pip install -r requirements.txt
 | Meshtastic | done: `meshtastic_decode.py` | done: `receive.py`, tested live |
 | MeshCom | done: `meshcom_decode.py` | done: `receive.py`, tested live |
 | Other LoRa types | maybe | maybe |
-
-Planned: support for other radios than RTL-SDR dongles (Airspy, HackRF and others)
-through [SoapySDR](https://github.com/pothosware/SoapySDR). It should stay optional, so
-that a dongle needs nothing more than `rtl_sdr`.
 
 ## Receiving
 
@@ -49,6 +45,24 @@ bandwidth. On 868 MHz with a narrow channel (62.5 kHz) that may not be enough: e
 above about 35 ppm make most packets look damaged. Give the error with `--ppm`, for
 example `--ppm 38`. It is positive if the dongle runs fast, as in `rtl_test -p`, which
 can measure it. The same value works on every band.
+
+### Other radios
+
+`--soapy` uses any radio supported by [SoapySDR](https://github.com/pothosware/SoapySDR),
+such as Airspy or HackRF. This is optional: an RTL-SDR dongle works without it. On Debian
+and Ubuntu, install `python3-soapysdr`, `soapysdr-tools` and the SoapySDR module for your
+radio. The Python package belongs to the system's own Python, so a virtual environment
+needs `--system-site-packages`.
+
+```bash
+SoapySDRUtil --find                                       # list the radios
+python3 receive.py --soapy driver=rtlsdr
+python3 receive.py --soapy driver=airspy --rate 3000000   # if it can't do 2000000
+```
+
+Rates must be a multiple of 500000. The higher the rate, the faster the computer has to
+be; `samples lost` means that it can't keep up, and listening to fewer protocols helps.
+So far, only an RTL-SDR dongle has been tested through SoapySDR.
 
 ### Weak signals
 

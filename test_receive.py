@@ -10,7 +10,7 @@ import numpy as np
 
 from lora_demod import OS, Demodulator
 from lora_test_signal import modulate
-from receive import DEFAULTS, parse_ppm, parse_target, pick_center, receive, stop
+from receive import DEFAULTS, parse_ppm, parse_target, pick_center, read_blocks, receive, stop
 
 FREQ = 433.875e6
 
@@ -86,8 +86,9 @@ class ReceiveTest(unittest.TestCase):
             samples[at:at + len(part)] += 0.2 * part
         iq = np.stack((samples.real, samples.imag), 1).ravel() * 128 + 127.5
         got = []
-        receive(io.BytesIO(iq.round().clip(0, 255).astype(np.uint8).tobytes()), rate, center,
-                targets, lambda target, frame, seconds: got.append((target[0], frame, seconds)))
+        stream = io.BytesIO(iq.round().clip(0, 255).astype(np.uint8).tobytes())
+        receive(read_blocks(stream, rate // 10), rate, center, targets,
+                lambda target, frame, seconds: got.append((target[0], frame, seconds)))
         self.assertEqual({name: f.payload for name, f, _ in got}, sent)
         self.assertEqual(len(got), 3)
         for i, (_, frame, seconds) in enumerate(got):
@@ -110,7 +111,7 @@ class ReceiveTest(unittest.TestCase):
 
             def run(known):
                 got = []
-                receive(io.BytesIO(data), rate, center, [("x", freq, bw, sf)],
+                receive(read_blocks(io.BytesIO(data), rate // 10), rate, center, [("x", freq, bw, sf)],
                         lambda target, frame, seconds: got.append(frame), known)
                 return got
             with self.subTest(bw=bw, ppm=ppm):
