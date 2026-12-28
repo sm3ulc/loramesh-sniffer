@@ -137,6 +137,17 @@ def receive(stream, rate, center_hz, targets, on_frame):
     feed(np.zeros(splitter.hop, np.complex64))  # flush a packet at the very end
 
 
+def stop(process):
+    """Stop rtl_sdr, which hangs if it is still trying to hand over samples."""
+    process.terminate()
+    process.stdout.close()
+    try:
+        process.wait(3)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("target", nargs="*", type=parse_target, metavar="PROTOCOL[=MHZ/KHZ/SF]",
@@ -208,8 +219,7 @@ def main():
             started += 1 / BLOCKS_PER_SECOND
             receive(radio.stdout, args.rate, center, targets, on_frame)
     finally:
-        radio.terminate()
-        radio.wait()
+        stop(radio)
     print("error: the dongle stopped sending samples", file=sys.stderr)
     return 1
 

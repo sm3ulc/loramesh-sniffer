@@ -13,7 +13,7 @@ python3 -m pip install -r requirements.txt
 | --- | --- | --- |
 | MeshCore | done: `meshcore_decode.py` | done: `receive.py`, tested live |
 | Meshtastic | done: `meshtastic_decode.py` | done: `receive.py`, tested live |
-| MeshCom | done: `meshcom_decode.py` | `receive.py`, only tested with simulated signals |
+| MeshCom | done: `meshcom_decode.py` | done: `receive.py`, tested live |
 | Other LoRa types | maybe | maybe |
 
 ## Receiving
@@ -112,9 +112,9 @@ Run them with `python3 -m unittest`.
   neighbor info, waypoint and paxcounter are decoded. Other types are shown as hex.
 - MeshCom packets with a wrong checksum are shown, but marked. Compressed
   LoRa-APRS positions and neighbor reports are shown as text.
-- Live reception has been tested with MeshCore and Meshtastic (LongFast), with two
-  boards close to the dongle: all 20 MeshCore and 7 Meshtastic packets sent in the
-  final tests were received. MeshCom and weak signals were only simulated.
+- Live reception has been tested with all three protocols, with two boards close to
+  the dongle: all 23 MeshCore packets, 7 Meshtastic and 6 MeshCom messages sent in the
+  final tests were received. Weak signals were only simulated.
 - `receive.py` gives no signal strength (RSSI), because the dongle isn't calibrated,
   and ignores packets sent without a checksum.
 

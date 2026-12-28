@@ -2,13 +2,15 @@
 # Copyright (c) 2026 loramesh-sniffer contributors
 import argparse
 import io
+import subprocess
+import sys
 import unittest
 
 import numpy as np
 
 from lora_demod import OS, Demodulator
 from lora_test_signal import modulate
-from receive import DEFAULTS, parse_target, pick_center, receive
+from receive import DEFAULTS, parse_target, pick_center, receive, stop
 
 FREQ = 433.875e6
 
@@ -91,6 +93,15 @@ class ReceiveTest(unittest.TestCase):
         for i, (_, frame, seconds) in enumerate(got):
             self.assertTrue(frame.crc_ok)
             self.assertAlmostEqual(seconds, 0.1 + 0.3 * i, delta=0.02)
+
+    def test_stop_while_samples_are_waiting(self):
+        process = subprocess.Popen(
+            [sys.executable, "-c", "import signal, sys\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+             "while True: sys.stdout.write('x' * 65536)"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        process.stdout.read(1)
+        stop(process)
+        self.assertIsNotNone(process.returncode)
 
     def test_pick_center(self):
         channels = [(433_875_000, 62_500), (433_875_000, 250_000), (433_175_000, 250_000)]
