@@ -180,9 +180,13 @@ class ReceiveTest(unittest.TestCase):
             pick_center([(433_000_000, 250_000), (868_000_000, 250_000)], 2_000_000)
 
     def test_parse_target(self):
-        self.assertEqual(parse_target("meshcom"), ("meshcom", 433.175, 250, 11))
-        self.assertEqual(parse_target("meshcore=869.5/125/10"), ("meshcore", 869.5, 125.0, 10))
-        for bad in ("lora", "meshcore=869.5", "meshcore=869.5/100/10", "meshcore=869.5/125/13"):
+        self.assertEqual(parse_target("meshcom"), [("meshcom", 433.175, 250, 11)])
+        self.assertEqual(parse_target("meshcore=869.5/125/10"), [("meshcore", 869.5, 125.0, 10)])
+        self.assertEqual(parse_target("lorawan=433.175/125/7-9"),
+                         [("lorawan", 433.175, 125.0, sf) for sf in (7, 8, 9)])
+        self.assertEqual(len(parse_target("lorawan")), 18)
+        for bad in ("lora", "meshcore=869.5", "meshcore=869.5/100/10", "meshcore=869.5/125/13",
+                    "lorawan=868.1/125/9-7", "lorawan=868.1/125/7-13"):
             with self.subTest(bad=bad), self.assertRaises(argparse.ArgumentTypeError):
                 parse_target(bad)
 

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 loramesh-sniffer contributors
-"""Receive MeshCore, Meshtastic and MeshCom packets with an RTL-SDR dongle or another radio.
+"""Receive MeshCore, Meshtastic, MeshCom and LoRaWAN packets with an RTL-SDR dongle or another radio.
 
-    receive.py                        listen to all three at once (433 MHz defaults)
+    receive.py                        listen to the three mesh protocols at once (433 MHz)
     receive.py meshcore --json        one protocol, one JSON object per line
     receive.py meshcore=868.0/62.5/8  other radio settings: MHz/kHz/spreading factor
+    receive.py lorawan                LoRaWAN devices on the three common 868 MHz channels
     receive.py --soapy driver=airspy --rate 3000000   another radio, through SoapySDR
     receive.py --file x.cu8 --center 433.6     read a recording instead
 """
@@ -19,6 +20,7 @@ from datetime import datetime, timezone
 import numpy as np
 
 import keystore
+import lorawan_decode
 import meshcom_decode
 import meshcore_decode
 import meshtastic_decode
@@ -32,6 +34,9 @@ DEFAULTS = {
     "meshtastic": (433.875, 250, 11),  # LongFast, region EU_433
     "meshcom": (433.175, 250, 11),
 }
+# The channels every European LoRaWAN device knows, with all spreading factors. Not
+# among the defaults, since one dongle can't cover 433 and 868 MHz at the same time.
+LORAWAN = [(freq, 125, sf) for freq in (868.1, 868.3, 868.5) for sf in range(7, 13)]
 BLOCKS_PER_SECOND = 10
 # How much to keep on each side of a channel's centre, in bandwidths: all of it up to the
 # first number, nothing above the second. Wide enough for a dongle that is far off frequency,
@@ -96,19 +101,22 @@ def pick_center(channels, rate):
 
 
 def parse_target(text):
+    """A list of (name, MHz, kHz, spreading factor): one for each spreading factor."""
     name, _, radio = text.partition("=")
-    if name not in DEFAULTS:
-        raise argparse.ArgumentTypeError(f"unknown protocol {name!r}; choose from {', '.join(DEFAULTS)}")
+    known = [*DEFAULTS, "lorawan"]
+    if name not in known:
+        raise argparse.ArgumentTypeError(f"unknown protocol {name!r}; choose from {', '.join(known)}")
     if not radio:
-        return name, *DEFAULTS[name]
+        return [(name, *r) for r in (LORAWAN if name == "lorawan" else [DEFAULTS[name]])]
     try:
         freq, bw, sf = radio.split("/")
-        freq, bw, sf = float(freq), float(bw), int(sf)
+        low, _, high = sf.partition("-")
+        freq, bw, low, high = float(freq), float(bw), int(low), int(high or low)
     except ValueError:
-        raise argparse.ArgumentTypeError("radio settings must look like 433.875/62.5/8")
-    if bw not in (62.5, 125, 250, 500) or not 7 <= sf <= 12 or not 24 < freq < 1766:
+        raise argparse.ArgumentTypeError("radio settings must look like 433.875/62.5/8 or 868.1/125/7-12")
+    if bw not in (62.5, 125, 250, 500) or not 7 <= low <= high <= 12 or not 24 < freq < 1766:
         raise argparse.ArgumentTypeError("supported: 62.5, 125, 250 or 500 kHz, and SF 7 to 12")
-    return name, freq, bw, sf
+    return [(name, freq, bw, sf) for sf in range(low, high + 1)]
 
 
 def parse_ppm(text):
@@ -131,6 +139,7 @@ def load_decoders(keys):
         "meshtastic": (lambda raw: meshtastic_decode.decode(raw, tastic),
                        meshtastic_decode.format_packet),
         "meshcom": (meshcom_decode.decode, meshcom_decode.format_packet),
+        "lorawan": (lorawan_decode.decode, lorawan_decode.format_packet),
     }
 
 
@@ -180,7 +189,7 @@ def stop(process):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("target", nargs="*", type=parse_target, metavar="PROTOCOL[=MHZ/KHZ/SF]",
-                    help="meshcore, meshtastic or meshcom (default: all three)")
+                    help="meshcore, meshtastic, meshcom or lorawan (default: the first three)")
     ap.add_argument("--json", action="store_true", help="print one JSON object per line")
     keystore.add_option(ap)
     ap.add_argument("-g", "--gain", type=float, default=49, help="gain in dB, 0 = automatic (default: 49, or the most the radio can do)")
@@ -197,7 +206,7 @@ def main():
     args = ap.parse_args()
     if args.file and args.center is None:
         ap.error("--file needs --center, the frequency the recording was tuned to")
-    targets = args.target or [(name, *radio) for name, radio in DEFAULTS.items()]
+    targets = [t for group in args.target or map(parse_target, DEFAULTS) for t in group]
     channels = find_channels(targets, args.ppm or 0)
     try:
         decoders = load_decoders(args.keys)
@@ -205,8 +214,11 @@ def main():
         Channelizer(args.rate, center, channels)  # check the settings before starting
     except ValueError as e:
         ap.error(str(e))
+    factors = {}
     for name, freq, bw, sf in targets:
-        print(f"listening for {name}: {freq:g} MHz, {bw:g} kHz, SF{sf}", file=sys.stderr)
+        factors.setdefault((name, freq, bw), []).append(f"SF{sf}")
+    for (name, freq, bw), sfs in factors.items():
+        print(f"listening for {name}: {freq:g} MHz, {bw:g} kHz, {' '.join(sfs)}", file=sys.stderr)
 
     size = args.rate // BLOCKS_PER_SECOND
     started = None

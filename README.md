@@ -1,6 +1,6 @@
 # loramesh-sniffer
 
-Receive and decode MeshCore, Meshtastic and MeshCom LoRa packets, in simple Python,
+Receive and decode MeshCore, Meshtastic, MeshCom and LoRaWAN packets, in simple Python,
 with a cheap RTL-SDR dongle or another radio supported by SoapySDR.
 
 ```bash
@@ -14,6 +14,7 @@ python3 -m pip install -r requirements.txt
 | MeshCore | done: `meshcore_decode.py` | done: `receive.py`, tested live |
 | Meshtastic | done: `meshtastic_decode.py` | done: `receive.py`, tested live |
 | MeshCom | done: `meshcom_decode.py` | done: `receive.py`, tested live |
+| LoRaWAN | done: `lorawan_decode.py` | done: `receive.py`, tested live (uplinks only) |
 | Other LoRa types | maybe | maybe |
 
 ## Receiving
@@ -22,7 +23,7 @@ Needs an RTL-SDR dongle, an antenna for the right band and the `rtl_sdr` program
 (package `rtl-sdr` on Debian and Ubuntu).
 
 ```bash
-python3 receive.py                        # all three protocols at once
+python3 receive.py                        # MeshCore, Meshtastic and MeshCom at once
 python3 receive.py meshcore --json        # one protocol, as JSON
 python3 receive.py meshcore=869.5/62.5/8  # other radio settings: MHz/kHz/spreading factor
 python3 receive.py --file recording.cu8 --center 433.6   # a recording made by rtl_sdr
@@ -65,6 +66,25 @@ python3 receive.py --ppm 50 meshcore=869.61875/62.5/8
 ```
 
 Replace 50 with the clock error of your own dongle.
+
+### LoRaWAN
+
+LoRaWAN is what many sensors and meters use to reach a gateway. Its devices change
+channel and spreading factor, so `lorawan` listens to the three channels that all
+European devices know (868.1, 868.3 and 868.5 MHz), with SF7 to SF12. Networks often add
+more channels. For others, give a range of spreading factors:
+
+```bash
+python3 receive.py --ppm 50 lorawan
+python3 receive.py lorawan=433.175/125/7-12 lorawan=433.375/125/7-12 lorawan=433.575/125/7-12
+```
+
+Three channels with all spreading factors means 18 receivers at once, which is a lot of
+work for an old computer. If you see `samples lost`, choose fewer.
+
+The type of message, device address, network, counter and port are shown. What the device
+says is encrypted, and stays that way: the keys belong to its owner. Only packets from
+devices are received, since gateways send theirs with the signal inverted.
 
 ### Other radios
 
@@ -113,6 +133,10 @@ and the dongle's gain turned down, every packet was read down to about -5 dB SNR
 At -9 to -10.5 dB none of 8 were: 7 were noticed but damaged. Weak MeshCom signals
 have not been tested; they use the same bandwidth and spreading factor as Meshtastic.
 
+### To do
+
+- [ ] `--db FILE`: save received packets in an SQLite database
+
 ## Decoding
 
 The decoders take raw packets as hex, as arguments or one per line on stdin.
@@ -129,6 +153,9 @@ python3 meshtastic_decode.py -u 'https://meshtastic.org/e/#...' < packets.txt
 
 # MeshCom: not encrypted, so there are no keys
 python3 meshcom_decode.py < packets.txt
+
+# LoRaWAN: the contents stay encrypted
+python3 lorawan_decode.py 40F17DBE4900020001954378762B11FF0D
 ```
 
 ### Your own channels
@@ -184,13 +211,17 @@ Run them with `python3 -m unittest`.
   neighbor info, waypoint and paxcounter are decoded. Other types are shown as hex.
 - MeshCom packets with a wrong checksum are shown, but marked. Compressed
   LoRa-APRS positions and neighbor reports are shown as text.
-- Live reception has been tested with all three protocols, with two boards close to
+- Live reception has been tested with the three mesh protocols, with two boards close to
   the dongle: all 23 MeshCore packets, 7 Meshtastic and 6 MeshCom messages sent in the
   final tests were received. For weak signals, see above. Long distances and
   interference have not been tested.
-- On 868 MHz, all three protocols have been received live, but only at close range from
+- On 868 MHz, the three mesh protocols have been received live, but only at close range from
   433 MHz boards, which send very weakly there: with `--ppm`, all 24 MeshCore packets on
   four neighbouring channels, 7 Meshtastic and 5 MeshCom messages were read.
+- LoRaWAN has been received live at close range on 433 MHz: 13 of 13 packets, on three
+  channels with SF7 to SF12, sent by a board running RadioLib. It has not been tested on
+  868 MHz, with weak signals or with commercial devices. The integrity code is shown but
+  not checked, since that takes the device's key.
 - `receive.py` gives no signal strength (RSSI), because the dongle isn't calibrated,
   and ignores packets sent without a checksum.
 
@@ -217,6 +248,8 @@ Run them with `python3 -m unittest`.
   `meshcom_decode.py` is a Python port of its frame, position and
   acknowledgement parsing, and the test packets come from its encoder. Based on
   commit `dbd8d065652f404660a638ed46b31a5d7a6abc10`.
+- **[lora-packet](https://github.com/anthonykirby/lora-packet)** by Anthony Kirby: the two
+  sample packets in `test_lorawan_decode.py`.
 - **[meshcore-decoder](https://github.com/michaelhart/meshcore-decoder)** by
   Michael Hart: the two sample packets in `test_meshcore_decode.py`.
 
