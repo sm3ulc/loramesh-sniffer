@@ -133,10 +133,6 @@ and the dongle's gain turned down, every packet was read down to about -5 dB SNR
 At -9 to -10.5 dB none of 8 were: 7 were noticed but damaged. Weak MeshCom signals
 have not been tested; they use the same bandwidth and spreading factor as Meshtastic.
 
-### To do
-
-- [ ] `--db FILE`: save received packets in an SQLite database
-
 ## Decoding
 
 The decoders take raw packets as hex, as arguments or one per line on stdin.
@@ -195,7 +191,21 @@ example with a key you didn't have before. The contents of `packet` depend on th
 protocol, but `type` and `payload` are always there. `receive.py` adds `received_at`
 (UTC, not when reading a file) and `radio` (`freq_mhz`, `bw_khz`, `sf`, `snr_db`).
 
-The output can contain other people's messages, names and positions. Think twice
+### Saving packets
+
+`receive.py --db packets.db` also saves every undamaged packet in an SQLite database.
+New packets are added if the file exists. To look at them (package `sqlite3`):
+
+```bash
+sqlite3 packets.db "SELECT received_at, protocol, type, snr_db FROM packets ORDER BY id DESC LIMIT 20"
+sqlite3 packets.db "SELECT packet ->> '$.payload.text' FROM packets WHERE type = 'TEXT_MESSAGE_APP'"
+```
+
+The table `packets` has the columns `received_at`, `protocol`, `freq_mhz`, `bw_khz`, `sf`,
+`snr_db`, `type`, `raw` (hex) and `packet` (the decoded packet as JSON). Packets that could
+not be decoded are saved too, without `type` and `packet`.
+
+The output and the database can contain other people's messages, names and positions. Think twice
 before sharing it.
 
 ## Tests

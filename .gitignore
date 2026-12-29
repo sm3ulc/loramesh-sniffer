@@ -16,3 +16,5 @@ venv/
 *.keys
 keys*.json
 .claude/settings.local.json
+*.db
+*.db-journal

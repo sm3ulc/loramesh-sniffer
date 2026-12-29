@@ -12,6 +12,7 @@
 """
 import argparse
 import json
+import sqlite3
 import subprocess
 import sys
 import time
@@ -26,6 +27,7 @@ import meshcore_decode
 import meshtastic_decode
 from lora_common import envelope
 from lora_demod import OS, Demodulator
+from packet_db import PacketDb
 from soapy_radio import SoapyRadio
 
 # MHz, kHz, spreading factor
@@ -191,6 +193,7 @@ def main():
     ap.add_argument("target", nargs="*", type=parse_target, metavar="PROTOCOL[=MHZ/KHZ/SF]",
                     help="meshcore, meshtastic, meshcom or lorawan (default: the first three)")
     ap.add_argument("--json", action="store_true", help="print one JSON object per line")
+    ap.add_argument("--db", metavar="FILE", help="also save the packets in this SQLite database")
     keystore.add_option(ap)
     ap.add_argument("-g", "--gain", type=float, default=49, help="gain in dB, 0 = automatic (default: 49, or the most the radio can do)")
     ap.add_argument("-d", "--device", default="0", help="dongle number (default: 0)")
@@ -212,6 +215,7 @@ def main():
         decoders = load_decoders(args.keys)
         center = round(args.center * 1e6) if args.center else pick_center(channels, args.rate)
         Channelizer(args.rate, center, channels)  # check the settings before starting
+        db = PacketDb(args.db) if args.db else None
     except ValueError as e:
         ap.error(str(e))
     factors = {}
@@ -235,10 +239,18 @@ def main():
             when = datetime.fromtimestamp(started + seconds, timezone.utc).isoformat(
                 timespec="milliseconds").replace("+00:00", "Z")
         decode, format_packet = decoders[name]
+        packet = problem = None
         try:
             packet = decode(frame.payload)
         except ValueError as e:
-            print(f"not a valid packet: {e} ({what}): {frame.payload.hex()}", file=sys.stderr)
+            problem = e
+        if db:
+            try:
+                db.add(name, frame.payload, packet, when, radio)
+            except sqlite3.Error as e:  # keep listening, for example if the disk is full
+                print(f"error: packet not saved in the database: {e}", file=sys.stderr)
+        if problem:
+            print(f"not a valid packet: {problem} ({what}): {frame.payload.hex()}", file=sys.stderr)
             return
         if args.json:
             print(json.dumps(envelope(name, frame.payload, packet, when, radio), ensure_ascii=False), flush=True)
