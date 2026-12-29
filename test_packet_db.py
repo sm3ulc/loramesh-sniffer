@@ -14,7 +14,7 @@ import numpy as np
 import receive
 from lora_test_signal import modulate
 from packet_db import PacketDb
-from test_lorawan_decode import DATA
+from test_lorawan_decode import DATA, DOWN
 
 RADIO = {"freq_mhz": 868.1, "bw_khz": 125, "sf": 7, "snr_db": 5.5}
 
@@ -62,25 +62,46 @@ class Tests(unittest.TestCase):
             with open(path, "rb") if os.path.isfile(path) else io.BytesIO() as f:
                 self.assertEqual(f.read(), before)
 
+    def receive(self, samples, rate, target):
+        """Run receive.py on a recording. Returns its output and messages."""
+        recording = self.path + ".cu8"
+        iq = np.stack((samples.real, samples.imag), 1).ravel() * 128 + 127.5
+        iq.round().clip(0, 255).astype(np.uint8).tofile(recording)
+        out, err = io.StringIO(), io.StringIO()
+        with (mock.patch("sys.argv", ["receive.py", "--file", recording, "--center", "867.9", "--rate",
+                                      str(rate), "--db", self.path, target]),
+              contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+            self.assertEqual(receive.main(), 0)
+        return out.getvalue(), err.getvalue()
+
     def test_receiver_saves_packets(self):
         rate, rng = 1_000_000, np.random.default_rng(1)
         samples = np.concatenate([
             modulate(raw, 7, 125000, rate, offset_hz=200_000, delay=0.1)
             for raw in (bytes.fromhex(DATA), b"\x41 no LoRaWAN packet")])
         samples = 0.3 * samples + 0.01 * (rng.normal(size=len(samples)) + 1j * rng.normal(size=len(samples)))
-        recording = self.path + ".cu8"
-        iq = np.stack((samples.real, samples.imag), 1).ravel() * 128 + 127.5
-        iq.round().clip(0, 255).astype(np.uint8).tofile(recording)
-        out, err = io.StringIO(), io.StringIO()
-        with (mock.patch("sys.argv", ["receive.py", "--file", recording, "--center", "867.9", "--rate",
-                                      str(rate), "--db", self.path, "lorawan=868.1/125/7"]),
-              contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
-            self.assertEqual(receive.main(), 0)
+        out, err = self.receive(samples, rate, "lorawan=868.1/125/7")
         self.assertEqual(self.rows("protocol, sf, type, raw"),
                          [("lorawan", 7, "UNCONFIRMED_UP", DATA.lower()),
                           ("lorawan", 7, None, b"\x41 no LoRaWAN packet".hex())])
-        self.assertIn("49be7df1", out.getvalue())
-        self.assertIn("not a valid packet", err.getvalue())
+        self.assertIn("49be7df1", out)
+        self.assertIn("not a valid packet", err)
+
+    def test_gateway_packets(self):
+        rate, rng = 1_000_000, np.random.default_rng(2)
+        noise = 0.05
+        parts = []
+        for snr in (5, -13):  # in the bandwidth of the channel, an eighth of the rate
+            level = noise * (2 * 125000 / rate) ** 0.5 * 10 ** (snr / 20)
+            parts.append(level * modulate(bytes.fromhex(DOWN), 10, 125000, rate, sync_word=0x34,
+                                          offset_hz=-200_000, delay=0.1, has_crc=False).conj())
+        samples = np.concatenate(parts)
+        samples = samples + noise * (rng.normal(size=len(samples)) + 1j * rng.normal(size=len(samples)))
+        out, _ = self.receive(samples, rate, "lorawan-down=868.1/125/10")
+        self.assertEqual(self.rows("protocol, type, raw, packet ->> '$.uncertain'"),
+                         [("lorawan", "UNCONFIRMED_DOWN", DOWN.lower(), 0),
+                          ("lorawan", "UNCONFIRMED_DOWN", DOWN.lower(), 1)])
+        self.assertEqual(out.count("UNCERTAIN"), 1)
 
 
 if __name__ == "__main__":

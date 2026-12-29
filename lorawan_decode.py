@@ -150,11 +150,22 @@ def decode_downlink(raw):
     return pkt
 
 
+def uncertain(sf, snr_db):
+    """Whether a packet without a checksum is so weak that it may well contain errors.
+
+    In tests, errors began about 3 dB above the limit of a common radio chip (SX1276),
+    which is -7.5 dB for SF7 and 2.5 dB lower for each step up. 1 dB is added, since the
+    measured strength isn't exact."""
+    return snr_db < -7.5 - 2.5 * (sf - 7) + 4
+
+
 def format_packet(pkt):
     head = pkt["type"]
     if "dev_addr" in pkt:
         head += f"  device: {pkt['dev_addr']}  counter: {pkt['counter']}"
     lines = [head]
+    if pkt.get("uncertain"):
+        lines.append("  UNCERTAIN: weak and sent without a checksum, so the content may be damaged")
     if "net_id" in pkt:
         lines.append(f"  network: {pkt['net_id']}" + (f" ({pkt['network']})" if "network" in pkt else ""))
     flags = [k for k in ("adr", "ack", "adr_ack_req", "class_b", "more_waiting") if pkt.get(k)]

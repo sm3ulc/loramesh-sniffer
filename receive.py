@@ -253,6 +253,8 @@ def main():
         packet = problem = None
         try:
             packet = decode(frame.payload)
+            if down:
+                packet["uncertain"] = lorawan_decode.uncertain(sf, frame.snr_db)
         except ValueError as e:
             if down:
                 print(f"skipped noise or a damaged packet ({what})", file=sys.stderr)

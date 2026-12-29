@@ -88,6 +88,7 @@ may be too much: then packets get lost, not always with a warning.
 The type of message, device address, network, counter and port are shown. What the device
 says is encrypted, and stays that way: the keys belong to its owner. Gateways send no
 checksum, so a packet from them that was slightly damaged on the way can't be recognised.
+Weak ones are therefore marked `UNCERTAIN`, or `"uncertain": true` in JSON and the database.
 
 ### Other radios
 
@@ -135,6 +136,26 @@ Live MeshCore tests agree. With the transmitter at low power or inside metal pot
 and the dongle's gain turned down, every packet was read down to about -5 dB SNR.
 At -9 to -10.5 dB none of 8 were: 7 were noticed but damaged. Weak MeshCom signals
 have not been tested; they use the same bandwidth and spreading factor as Meshtastic.
+
+For LoRaWAN (125 kHz), noise was added to recordings of 4 device packets for each
+spreading factor, 32 tries at each step of 1 dB. The last column is the limit of a common
+radio chip (SX1276), according to its data sheet:
+
+| LoRaWAN | All 32 read down to | About half read at | None read at | Radio chip |
+| --- | --- | --- | --- | --- |
+| SF7 | -3.5 dB SNR | -6.5 dB | -8.5 dB | -7.5 dB |
+| SF8 | -7 dB | -9.5 dB | -12 dB | -10 dB |
+| SF9 | -9.5 dB | -12.5 dB | -15.5 dB | -12.5 dB |
+| SF10 | -13 dB | -15 dB | -17 dB | -15 dB |
+| SF11 | -14.5 dB | -18 dB | -20.5 dB | -17.5 dB |
+| SF12 | -17 dB | -20.5 dB | -23 dB | -20 dB |
+
+Packets from gateways can be read about equally far down, but near the limit many of them
+contain errors, since they have no checksum: at the radio chip's limit, a fifth to a half
+were shown with errors. `receive.py` marks those less than 4 dB above it as uncertain.
+
+Live, 12 of 12 LoRaWAN packets (SF7 to SF12, both directions) were read at -2.3 dB SNR,
+with the dongle's gain turned down.
 
 ## Decoding
 
@@ -233,9 +254,8 @@ Run them with `python3 -m unittest`.
   four neighbouring channels, 7 Meshtastic and 5 MeshCom messages were read.
 - LoRaWAN has been received live at close range, with SF7 to SF12, from a board running
   RadioLib: 13 of 13 device packets on 433 MHz, 6 of 6 on 868 MHz, and 24 of 24 packets
-  sent as a gateway would on 868 MHz. It has not been tested with weak signals or with
-  commercial devices and gateways. The integrity code is shown but not checked, since that
-  takes the device's key.
+  sent as a gateway would on 868 MHz. It has not been tested with commercial devices and
+  gateways. The integrity code is shown but not checked, since that takes the device's key.
 - `receive.py` gives no signal strength (RSSI), because the dongle isn't calibrated,
   and ignores packets sent without a checksum, except from LoRaWAN gateways.
 

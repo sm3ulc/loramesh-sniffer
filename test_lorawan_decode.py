@@ -3,7 +3,7 @@
 import unittest
 
 from lora_common import DecodeError
-from lorawan_decode import decode, decode_downlink, format_packet, net_id
+from lorawan_decode import decode, decode_downlink, format_packet, net_id, uncertain
 
 # Example packets from the documentation of lora-packet
 DATA = "40F17DBE4900020001954378762B11FF0D"
@@ -69,6 +69,14 @@ class Tests(unittest.TestCase):
         for bad in (DATA, JOIN, "e0" + DOWN[2:], "64" + DOWN[2:]):
             with self.subTest(bad), self.assertRaises(DecodeError):
                 decode_downlink(bytes.fromhex(bad))
+
+    def test_uncertain(self):
+        for sf, snr, expected in ((7, -3, False), (7, -4, True), (12, -15.5, False), (12, -16.5, True)):
+            with self.subTest(sf=sf, snr=snr):
+                self.assertEqual(uncertain(sf, snr), expected)
+        p = decode_downlink(bytes.fromhex(DOWN))
+        self.assertNotIn("UNCERTAIN", format_packet(p))
+        self.assertIn("UNCERTAIN", format_packet({**p, "uncertain": True}))
 
     def test_malformed(self):
         for bad in ("", "40", "41" + DATA[2:], JOIN[:-2], "20" + "00" * 15, "c003" + "00" * 17,
