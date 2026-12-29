@@ -86,11 +86,13 @@ class Demodulator:
     feed() takes complex samples at OS * bw per second, centred on the channel.
     Signals up to almost half the bandwidth off frequency are found. If the samples
     are centred on another frequency, to make up for a known clock error, moved_hz
-    says how much higher it is than freq_hz.
+    says how much higher it is than freq_hz. inverted finds signals sent upside down in
+    frequency (inverted I/Q), and no others.
     """
 
-    def __init__(self, sf, bw, freq_hz, moved_hz=0.0):
+    def __init__(self, sf, bw, freq_hz, moved_hz=0.0, inverted=False):
         self.sf, self.bw, self.freq, self.moved = sf, bw, freq_hz, moved_hz
+        self.inverted = inverted
         self.n = 1 << sf
         self.sps = self.n * OS
         self.ldro = low_data_rate(sf, bw)
@@ -99,6 +101,7 @@ class Demodulator:
         self.down = self.up.conj()
         self.buf = np.zeros(0, np.complex64)
         self.base = 0  # sample number of buf[0]
+        self.wait = 0  # don't search again before this sample number has arrived
         self.bits = {}
         for reduced in (False, True):
             value = (np.arange(self.n) - 1) % self.n
@@ -123,16 +126,19 @@ class Demodulator:
         return self.buf[start:start + self.sps]
 
     def feed(self, samples):
+        if self.inverted:
+            samples = samples.conj()
         self.buf = np.concatenate((self.buf, samples.astype(np.complex64)))
         frames = []
-        while True:
+        while self.base + len(self.buf) >= self.wait:
             frame, used = self.search()
             self.buf = self.buf[used:]
             self.base += used
             if frame:
                 frames.append(frame)
             elif not used:
-                return frames
+                break
+        return frames
 
     def search(self):
         """Look for one packet. Returns (frame or None, samples no longer needed)."""
@@ -214,7 +220,7 @@ class Demodulator:
 
     def offset_hz(self, freq):
         """The whole frequency error, for an offset in bins."""
-        return freq * self.bw / self.n + self.moved
+        return (-freq if self.inverted else freq) * self.bw / self.n + self.moved
 
     def dechirped(self, sfd, numbers, reference, freq):
         """Symbols counted from sfd, chirp removed, corrected for drifting symbol starts."""
@@ -235,7 +241,9 @@ class Demodulator:
     def demodulate(self, sfd, shift, freq, snr, first):
         """Returns (frame or None, end sample), or (None, None) to wait for more samples."""
         sps = self.sps
-        if self.window(sfd + 10.25 * sps + 1) is None:
+        needed = int(sfd + 10.25 * sps + 1) + sps
+        if needed > len(self.buf):
+            self.wait = self.base + needed
             return None, None
         step = self.symbol_length(freq)
         begin = sfd + 2.25 * sps
@@ -266,6 +274,7 @@ class Demodulator:
         count = payload_symbols(length, has_crc, cr, self.sf, self.ldro)
         end = int(begin + (8 + count) * step)
         if end + 2 > len(self.buf):
+            self.wait = self.base + end + 2
             return None, None
         nibbles = nibbles[5:]
         llrs = symbols(8, count, self.ldro)

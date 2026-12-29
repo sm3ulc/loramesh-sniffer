@@ -142,6 +142,14 @@ def decode(raw):
     return {"type": kind, "mic": mic, **out}
 
 
+def decode_downlink(raw):
+    """Like decode, but only for packets that a gateway can have sent."""
+    pkt = decode(raw)
+    if pkt["type"] not in ("JOIN_ACCEPT", "UNCONFIRMED_DOWN", "CONFIRMED_DOWN") or raw[0] & 0x1C:
+        raise DecodeError("not from a gateway")
+    return pkt
+
+
 def format_packet(pkt):
     head = pkt["type"]
     if "dev_addr" in pkt:

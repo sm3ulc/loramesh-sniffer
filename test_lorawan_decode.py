@@ -3,10 +3,11 @@
 import unittest
 
 from lora_common import DecodeError
-from lorawan_decode import decode, format_packet, net_id
+from lorawan_decode import decode, decode_downlink, format_packet, net_id
 
 # Example packets from the documentation of lora-packet
 DATA = "40F17DBE4900020001954378762B11FF0D"
+DOWN = "60F17DBE4920020001F9D65D27"
 JOIN = "00DC0000D07ED5B3701E6FEDF57CEEAF0085CC587FE913"
 
 
@@ -59,6 +60,15 @@ class Tests(unittest.TestCase):
                                         "dev_eui": "00afee7cf5ed6f1e", "counter": 5})
         p = decode(bytes.fromhex("c0" "01" "dc0000d07ed5b370" "1e6fedf57ceeaf00" "0500" "01020304"))
         self.assertEqual(p["payload"]["join_eui"], "70b3d57ed00000dc")
+
+    def test_downlink(self):
+        p = decode_downlink(bytes.fromhex(DOWN))
+        self.assertEqual((p["type"], p["dev_addr"], p["counter"], p["ack"]),
+                         ("UNCONFIRMED_DOWN", "49be7df1", 2, True))
+        self.assertEqual(decode_downlink(bytes([0x20] + [7] * 32))["type"], "JOIN_ACCEPT")
+        for bad in (DATA, JOIN, "e0" + DOWN[2:], "64" + DOWN[2:]):
+            with self.subTest(bad), self.assertRaises(DecodeError):
+                decode_downlink(bytes.fromhex(bad))
 
     def test_malformed(self):
         for bad in ("", "40", "41" + DATA[2:], JOIN[:-2], "20" + "00" * 15, "c003" + "00" * 17,

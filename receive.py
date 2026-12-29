@@ -7,6 +7,7 @@
     receive.py meshcore --json        one protocol, one JSON object per line
     receive.py meshcore=868.0/62.5/8  other radio settings: MHz/kHz/spreading factor
     receive.py lorawan                LoRaWAN devices on the three common 868 MHz channels
+    receive.py lorawan-down           what LoRaWAN gateways send to them
     receive.py --soapy driver=airspy --rate 3000000   another radio, through SoapySDR
     receive.py --file x.cu8 --center 433.6     read a recording instead
 """
@@ -39,6 +40,10 @@ DEFAULTS = {
 # The channels every European LoRaWAN device knows, with all spreading factors. Not
 # among the defaults, since one dongle can't cover 433 and 868 MHz at the same time.
 LORAWAN = [(freq, 125, sf) for freq in (868.1, 868.3, 868.5) for sf in range(7, 13)]
+# Gateways answer on the same channel or on 869.525 MHz, with SF12 or, in some networks, SF9.
+LORAWAN_DOWN = LORAWAN + [(869.525, 125, 9), (869.525, 125, 12)]
+PRESETS = {**{name: [radio] for name, radio in DEFAULTS.items()},
+           "lorawan": LORAWAN, "lorawan-down": LORAWAN_DOWN}
 BLOCKS_PER_SECOND = 10
 # How much to keep on each side of a channel's centre, in bandwidths: all of it up to the
 # first number, nothing above the second. Wide enough for a dongle that is far off frequency,
@@ -105,11 +110,10 @@ def pick_center(channels, rate):
 def parse_target(text):
     """A list of (name, MHz, kHz, spreading factor): one for each spreading factor."""
     name, _, radio = text.partition("=")
-    known = [*DEFAULTS, "lorawan"]
-    if name not in known:
-        raise argparse.ArgumentTypeError(f"unknown protocol {name!r}; choose from {', '.join(known)}")
+    if name not in PRESETS:
+        raise argparse.ArgumentTypeError(f"unknown protocol {name!r}; choose from {', '.join(PRESETS)}")
     if not radio:
-        return [(name, *r) for r in (LORAWAN if name == "lorawan" else [DEFAULTS[name]])]
+        return [(name, *r) for r in PRESETS[name]]
     try:
         freq, bw, sf = radio.split("/")
         low, _, high = sf.partition("-")
@@ -142,6 +146,7 @@ def load_decoders(keys):
                        meshtastic_decode.format_packet),
         "meshcom": (meshcom_decode.decode, meshcom_decode.format_packet),
         "lorawan": (lorawan_decode.decode, lorawan_decode.format_packet),
+        "lorawan-down": (lorawan_decode.decode_downlink, lorawan_decode.format_packet),
     }
 
 
@@ -161,15 +166,17 @@ def receive(blocks, rate, center_hz, targets, on_frame, ppm=None):
     ppm: the clock error of the dongle, or None if it isn't known."""
     channels = find_channels(targets, ppm or 0)
     passband = WIDE if ppm is None else NARROW
-    splitter = Channelizer(rate, center_hz, channels, passband)
+    distinct = list(dict.fromkeys(channels))  # one channel can have several spreading factors
+    splitter = Channelizer(rate, center_hz, distinct, passband)
     # The filter removes noise too, which would make signals look stronger than they are.
     correction = 10 * float(np.log10(sum(passband) / 2))
-    demods = [Demodulator(t[3], bw, t[1] * 1e6, seen - t[1] * 1e6)
+    demods = [Demodulator(t[3], bw, t[1] * 1e6, seen - t[1] * 1e6, t[0] == "lorawan-down")
               for t, (seen, bw) in zip(targets, channels)]
 
     def feed(block):
-        for target, demod, samples in zip(targets, demods, splitter.process(block)):
-            for frame in demod.feed(samples):
+        parts = dict(zip(distinct, splitter.process(block)))
+        for target, demod, channel in zip(targets, demods, channels):
+            for frame in demod.feed(parts[channel]):
                 frame.snr_db = round(frame.snr_db + correction, 1)
                 on_frame(target, frame, frame.start / (demod.bw * OS))
     for block in blocks:
@@ -191,7 +198,7 @@ def stop(process):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("target", nargs="*", type=parse_target, metavar="PROTOCOL[=MHZ/KHZ/SF]",
-                    help="meshcore, meshtastic, meshcom or lorawan (default: the first three)")
+                    help="meshcore, meshtastic, meshcom, lorawan or lorawan-down (default: the first three)")
     ap.add_argument("--json", action="store_true", help="print one JSON object per line")
     ap.add_argument("--db", metavar="FILE", help="also save the packets in this SQLite database")
     keystore.add_option(ap)
@@ -231,7 +238,10 @@ def main():
         name, freq, bw, sf = target
         radio = {"freq_mhz": freq, "bw_khz": bw, "sf": sf, "snr_db": frame.snr_db}
         what = f"{name}: {len(frame.payload)} bytes, SNR {frame.snr_db} dB"
-        if not frame.crc_ok:  # also skips packets sent without a checksum: often just noise
+        # Packets without a checksum are often just noise. Gateways never send one, so check
+        # the network type instead, and below whether the packet makes sense.
+        down = name == "lorawan-down"
+        if not (frame.crc_ok is None and frame.sync_word == 0x34 if down else frame.crc_ok):
             print(f"skipped a damaged packet ({what})", file=sys.stderr)
             return
         when = None
@@ -239,21 +249,25 @@ def main():
             when = datetime.fromtimestamp(started + seconds, timezone.utc).isoformat(
                 timespec="milliseconds").replace("+00:00", "Z")
         decode, format_packet = decoders[name]
+        protocol = "lorawan" if down else name
         packet = problem = None
         try:
             packet = decode(frame.payload)
         except ValueError as e:
+            if down:
+                print(f"skipped noise or a damaged packet ({what})", file=sys.stderr)
+                return
             problem = e
         if db:
             try:
-                db.add(name, frame.payload, packet, when, radio)
+                db.add(protocol, frame.payload, packet, when, radio)
             except sqlite3.Error as e:  # keep listening, for example if the disk is full
                 print(f"error: packet not saved in the database: {e}", file=sys.stderr)
         if problem:
             print(f"not a valid packet: {problem} ({what}): {frame.payload.hex()}", file=sys.stderr)
             return
         if args.json:
-            print(json.dumps(envelope(name, frame.payload, packet, when, radio), ensure_ascii=False), flush=True)
+            print(json.dumps(envelope(protocol, frame.payload, packet, when, radio), ensure_ascii=False), flush=True)
         else:
             print(f"--- {when or f'{seconds:.2f} s'}  {what}\n{format_packet(packet)}\n", flush=True)
 

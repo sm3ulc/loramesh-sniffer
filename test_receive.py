@@ -64,6 +64,18 @@ class DemodulatorTest(unittest.TestCase):
     def test_sync_word_and_small_pieces(self):
         self.assertEqual(self.check(8, 62500, sync_word=0x2B, pieces=50).sync_word, 0x2B)
 
+    def test_inverted(self):
+        payload = self.rng.bytes(30)
+        for sf, offset in ((7, 9000), (9, -20000), (12, 20000)):
+            with self.subTest(sf=sf):
+                samples = modulate(payload, sf, 125000, OS * 125000, offset_hz=-offset, has_crc=False,
+                                   delay=0.05, clock_ppm=offset / FREQ * 1e6).conj()
+                samples = noisy(np.concatenate((samples, np.zeros(6 * OS << sf))), 10, self.rng)
+                frames = Demodulator(sf, 125000, FREQ, inverted=True).feed(samples)
+                self.assertEqual([(f.payload, f.crc_ok) for f in frames], [(payload, None)])
+                self.assertAlmostEqual(frames[0].offset_hz, offset, delta=60)
+                self.assertEqual(demodulate(samples, sf, 125000), [])
+
     def test_without_checksum(self):
         self.assertIsNone(self.check(8, 62500, has_crc=False).crc_ok)
 
@@ -185,6 +197,7 @@ class ReceiveTest(unittest.TestCase):
         self.assertEqual(parse_target("lorawan=433.175/125/7-9"),
                          [("lorawan", 433.175, 125.0, sf) for sf in (7, 8, 9)])
         self.assertEqual(len(parse_target("lorawan")), 18)
+        self.assertEqual(len(parse_target("lorawan-down")), 20)
         for bad in ("lora", "meshcore=869.5", "meshcore=869.5/100/10", "meshcore=869.5/125/13",
                     "lorawan=868.1/125/9-7", "lorawan=868.1/125/7-13"):
             with self.subTest(bad=bad), self.assertRaises(argparse.ArgumentTypeError):
