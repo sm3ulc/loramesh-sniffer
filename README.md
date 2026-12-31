@@ -24,20 +24,26 @@ Needs an RTL-SDR dongle, an antenna for the right band and the `rtl_sdr` program
 (package `rtl-sdr` on Debian and Ubuntu).
 
 ```bash
-python3 receive.py                        # MeshCore, Meshtastic and MeshCom at once
+python3 receive.py                        # all protocols at once, on 868 MHz
+python3 receive.py --band 868              # the same, spelled out
+python3 receive.py --band 433              # all protocols on 433 MHz
 python3 receive.py meshcore --json        # one protocol, as JSON
 python3 receive.py meshcore=869.5/62.5/8  # other radio settings: MHz/kHz/spreading factor
 python3 receive.py --file recording.cu8 --center 433.6   # a recording made by rtl_sdr
 ```
 
-The defaults are for the 433 MHz band. There is no standard MeshCore setting for
-it, so check what your own network uses:
+`--band` chooses the frequencies, 868 MHz unless you say otherwise. Check that they match
+your own network, above all for MeshCore, which has no standard setting on 433 MHz:
 
-| Protocol | Frequency | Bandwidth | Spreading factor |
-| --- | --- | --- | --- |
-| MeshCore | 433.875 MHz | 62.5 kHz | 8 |
-| Meshtastic (LongFast, EU_433) | 433.875 MHz | 250 kHz | 11 |
-| MeshCom | 433.175 MHz | 250 kHz | 11 |
+| Protocol | 868 MHz | 433 MHz | Bandwidth | Spreading factor |
+| --- | --- | --- | --- | --- |
+| MeshCore | 869.618 | 433.875 | 62.5 kHz | 8 |
+| Meshtastic (LongFast) | 869.525 | 433.875 | 250 kHz | 11 |
+| MeshCom | 869.525 | 433.175 | 250 kHz | 11 |
+| LoRaWAN, devices | 868.1, 868.3, 868.5 | 433.175, 433.375, 433.575 | 125 kHz | 7 to 12 |
+
+`lorawan-down`, for LoRaWAN gateways, is only used if you ask for it. Meshtastic and MeshCom
+share a channel on 868 MHz; packets with a valid MeshCom checksum are shown as MeshCom.
 
 All channels must fit within about 1.8 MHz. `PLL not locked!` from `rtl_sdr` can
 usually be ignored. Damaged packets are only mentioned on stderr.
@@ -54,37 +60,24 @@ it. This works best if the value is about right, but is no guarantee. The price 
 that senders more than about a quarter of the bandwidth off frequency may be missed.
 If you know that your dongle is accurate, use `--ppm 0`.
 
-### 868 MHz
-
-The dongle covers 868 MHz too, with an antenna for that band. Meshtastic (LongFast,
-EU_868) and MeshCom (country setting 868) share a channel. For MeshCore, use your own
-network's frequency:
-
-```bash
-python3 receive.py --ppm 50 meshtastic=869.525/250/11
-python3 receive.py --ppm 50 meshcom=869.525/250/11
-python3 receive.py --ppm 50 meshcore=869.61875/62.5/8
-```
-
-Replace 50 with the clock error of your own dongle.
-
 ### LoRaWAN
 
 LoRaWAN is what many sensors and meters use to reach a gateway. Its devices change
 channel and spreading factor, so `lorawan` listens to the three channels that all
-European devices know (868.1, 868.3 and 868.5 MHz), with SF7 to SF12. Networks often add
-more channels. For others, give a range of spreading factors:
+European devices in the band know, with SF7 to SF12. Networks often add more channels.
+For those, give a range of spreading factors:
 
 ```bash
 python3 receive.py --ppm 50 lorawan        # what devices send
 python3 receive.py --ppm 50 lorawan-down   # what gateways send to them
-python3 receive.py lorawan=433.175/125/7-12 lorawan=433.375/125/7-12 lorawan=433.575/125/7-12
+python3 receive.py lorawan=867.1/125/7-12 lorawan=867.3/125/7-12
 ```
 
 Gateways send with the signal inverted, so `lorawan-down` hears only them, and `lorawan`
-only devices. It also listens to 869.525 MHz, where many answers are sent. Each setting is
-18 to 20 receivers at once, which is a lot of work for an old computer. Using both together
-may be too much: then packets get lost, not always with a warning.
+only devices. It also listens to 869.525 MHz (434.665 MHz with `--band 433`), where many
+answers are sent. Each setting is 18 to 20 receivers at once, which is a lot of work for an
+old computer. Using both together may be too much: then packets get lost, not always with a
+warning.
 
 The type of message, device address, network, counter and port are shown. What the device
 says is encrypted, and stays that way: the keys belong to its owner. Gateways send no

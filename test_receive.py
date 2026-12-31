@@ -1,16 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 loramesh-sniffer contributors
 import argparse
+import contextlib
 import io
+import os
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
 from lora_demod import OS, Demodulator
 from lora_test_signal import modulate
-from receive import DEFAULTS, parse_ppm, parse_target, pick_center, read_blocks, receive, stop
+from receive import (ALL, BANDS, Channelizer, find_channels, main, parse_ppm, parse_target, pick_center,
+                     read_blocks, receive, stop)
 
 FREQ = 433.875e6
 
@@ -88,7 +92,7 @@ class ReceiveTest(unittest.TestCase):
     def test_all_protocols_at_once(self):
         rate, center = 2_000_000, 433_525_000
         rng = np.random.default_rng(2)
-        targets = [(name, *radio) for name, radio in DEFAULTS.items()]
+        targets = [(name, *BANDS[433][name][0]) for name in ("meshcore", "meshtastic", "meshcom")]
         samples = 0.01 * (rng.normal(size=2 * rate) + 1j * rng.normal(size=2 * rate))
         sent = {}
         for i, (name, freq, bw, sf) in enumerate(targets):
@@ -191,11 +195,32 @@ class ReceiveTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             pick_center([(433_000_000, 250_000), (868_000_000, 250_000)], 2_000_000)
 
+    def test_everything_fits_one_dongle(self):
+        for band in BANDS:
+            for names in (ALL, ("lorawan-down",)):
+                for ppm in (0, 50, -50):
+                    with self.subTest(band=band, names=names, ppm=ppm):
+                        targets = [t for name in names for t in parse_target(name, band)]
+                        channels = find_channels(targets, ppm)
+                        center = pick_center(channels, 2_000_000)
+                        self.assertTrue(all(abs(f - center) > 0.6 * bw for f, bw in channels))
+                        Channelizer(2_000_000, center, channels)
+
+    def test_band_option(self):
+        for options, freq in (([], 869.618), (["--band", "868"], 869.618), (["--band", "433"], 433.875)):
+            with self.subTest(options=options):
+                err = io.StringIO()
+                with (mock.patch("sys.argv", ["receive.py", "--file", os.devnull, "--center", str(freq - 0.3),
+                                              *options, "meshcore"]), contextlib.redirect_stderr(err)):
+                    self.assertEqual(main(), 0)
+                self.assertIn(f"listening for meshcore: {freq} MHz", err.getvalue())
+
     def test_parse_target(self):
-        self.assertEqual(parse_target("meshcom"), [("meshcom", 433.175, 250, 11)])
+        self.assertEqual(parse_target("meshcom", 433), [("meshcom", 433.175, 250, 11)])
         self.assertEqual(parse_target("meshcore=869.5/125/10"), [("meshcore", 869.5, 125.0, 10)])
         self.assertEqual(parse_target("lorawan=433.175/125/7-9"),
                          [("lorawan", 433.175, 125.0, sf) for sf in (7, 8, 9)])
+        self.assertEqual(parse_target("meshcom"), [("meshcom", 869.525, 250, 11)])
         self.assertEqual(len(parse_target("lorawan")), 18)
         self.assertEqual(len(parse_target("lorawan-down")), 20)
         for bad in ("lora", "meshcore=869.5", "meshcore=869.5/100/10", "meshcore=869.5/125/13",

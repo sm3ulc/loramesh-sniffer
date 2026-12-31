@@ -3,10 +3,11 @@
 # Copyright (c) 2026 loramesh-sniffer contributors
 """Receive MeshCore, Meshtastic, MeshCom and LoRaWAN packets with an RTL-SDR dongle or another radio.
 
-    receive.py                        listen to the three mesh protocols at once (433 MHz)
+    receive.py                        listen to everything on 868 MHz, like --band 868
+    receive.py --band 433              the same on 433 MHz
     receive.py meshcore --json        one protocol, one JSON object per line
     receive.py meshcore=868.0/62.5/8  other radio settings: MHz/kHz/spreading factor
-    receive.py lorawan                LoRaWAN devices on the three common 868 MHz channels
+    receive.py lorawan                only LoRaWAN devices, on their three common channels
     receive.py lorawan-down           what LoRaWAN gateways send to them
     receive.py --soapy driver=airspy --rate 3000000   another radio, through SoapySDR
     receive.py --file x.cu8 --center 433.6     read a recording instead
@@ -31,19 +32,33 @@ from lora_demod import OS, Demodulator
 from packet_db import PacketDb
 from soapy_radio import SoapyRadio
 
-# MHz, kHz, spreading factor
-DEFAULTS = {
-    "meshcore": (433.875, 62.5, 8),
-    "meshtastic": (433.875, 250, 11),  # LongFast, region EU_433
-    "meshcom": (433.175, 250, 11),
+
+
+def lorawan(*channels, extra=()):
+    """The channels every LoRaWAN device in the band knows, with all spreading factors."""
+    return [(freq, 125, sf) for freq in channels for sf in range(7, 13)] + list(extra)
+
+
+# MHz, kHz, spreading factor. Meshtastic: LongFast, regions EU_868 and EU_433. LoRaWAN gateways
+# (lorawan-down) also answer on a channel of their own, with SF12 or, in some networks, SF9.
+BANDS = {
+    868: {
+        "meshcore": [(869.618, 62.5, 8)],
+        "meshtastic": [(869.525, 250, 11)],
+        "meshcom": [(869.525, 250, 11)],
+        "lorawan": lorawan(868.1, 868.3, 868.5),
+        "lorawan-down": lorawan(868.1, 868.3, 868.5, extra=[(869.525, 125, 9), (869.525, 125, 12)]),
+    },
+    433: {
+        "meshcore": [(433.875, 62.5, 8)],  # there is no standard setting for this band
+        "meshtastic": [(433.875, 250, 11)],
+        "meshcom": [(433.175, 250, 11)],
+        "lorawan": lorawan(433.175, 433.375, 433.575),
+        "lorawan-down": lorawan(433.175, 433.375, 433.575, extra=[(434.665, 125, 12)]),
+    },
 }
-# The channels every European LoRaWAN device knows, with all spreading factors. Not
-# among the defaults, since one dongle can't cover 433 and 868 MHz at the same time.
-LORAWAN = [(freq, 125, sf) for freq in (868.1, 868.3, 868.5) for sf in range(7, 13)]
-# Gateways answer on the same channel or on 869.525 MHz, with SF12 or, in some networks, SF9.
-LORAWAN_DOWN = LORAWAN + [(869.525, 125, 9), (869.525, 125, 12)]
-PRESETS = {**{name: [radio] for name, radio in DEFAULTS.items()},
-           "lorawan": LORAWAN, "lorawan-down": LORAWAN_DOWN}
+# Not lorawan-down: together with the others it is too much work for a slower computer.
+ALL = ("meshcore", "meshtastic", "meshcom", "lorawan")
 BLOCKS_PER_SECOND = 10
 # How much to keep on each side of a channel's centre, in bandwidths: all of it up to the
 # first number, nothing above the second. Wide enough for a dongle that is far off frequency,
@@ -96,24 +111,26 @@ def find_channels(targets, ppm):
 
 def pick_center(channels, rate):
     """A tuning frequency covering all channels, none of them on the dongle's centre spike."""
-    low = min(f - bw for f, bw in channels)
-    high = max(f + bw for f, bw in channels)
-    middle = round((low + high) / 2, -3)
-    for step in range(0, int(rate / 2), 25000):
-        for center in (middle + step, middle - step):
-            if (all(abs(f - center) > bw for f, bw in channels)
-                    and max(high - center, center - low) < rate * 0.45):
-                return int(center)
+    for distance in (1, 0.6):  # in bandwidths; just outside a channel if there is no more room
+        low = min(f - bw * distance for f, bw in channels)
+        high = max(f + bw * distance for f, bw in channels)
+        middle = round((low + high) / 2, -3)
+        for step in range(0, int(rate / 2), 25000):
+            for center in (middle + step, middle - step):
+                if (all(abs(f - center) > bw * distance for f, bw in channels)
+                        and max(high - center, center - low) < rate * 0.45):
+                    return int(center)
     raise ValueError("the channels are too far apart for one dongle")
 
 
-def parse_target(text):
+def parse_target(text, band=868):
     """A list of (name, MHz, kHz, spreading factor): one for each spreading factor."""
     name, _, radio = text.partition("=")
-    if name not in PRESETS:
-        raise argparse.ArgumentTypeError(f"unknown protocol {name!r}; choose from {', '.join(PRESETS)}")
+    presets = BANDS[band]
+    if name not in presets:
+        raise argparse.ArgumentTypeError(f"unknown protocol {name!r}; choose from {', '.join(presets)}")
     if not radio:
-        return [(name, *r) for r in PRESETS[name]]
+        return [(name, *r) for r in presets[name]]
     try:
         freq, bw, sf = radio.split("/")
         low, _, high = sf.partition("-")
@@ -133,6 +150,14 @@ def parse_ppm(text):
     if ppm is None or not -200 <= ppm <= 200:
         raise argparse.ArgumentTypeError("the clock error must be a number from -200 to 200")
     return ppm
+
+
+def is_meshcom(raw):
+    """Meshtastic and MeshCom share a channel on 868 MHz. MeshCom has a checksum of its own."""
+    try:
+        return meshcom_decode.decode(raw).get("fcs_ok") is not False
+    except ValueError:
+        return False
 
 
 def load_decoders(keys):
@@ -197,8 +222,10 @@ def stop(process):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("target", nargs="*", type=parse_target, metavar="PROTOCOL[=MHZ/KHZ/SF]",
-                    help="meshcore, meshtastic, meshcom, lorawan or lorawan-down (default: the first three)")
+    ap.add_argument("target", nargs="*", metavar="PROTOCOL[=MHZ/KHZ/SF]",
+                    help="meshcore, meshtastic, meshcom, lorawan or lorawan-down (default: all but the last)")
+    ap.add_argument("--band", type=int, choices=BANDS, default=868,
+                    help="frequency band in MHz, for protocols without radio settings (default: 868)")
     ap.add_argument("--json", action="store_true", help="print one JSON object per line")
     ap.add_argument("--db", metavar="FILE", help="also save the packets in this SQLite database")
     keystore.add_option(ap)
@@ -216,7 +243,11 @@ def main():
     args = ap.parse_args()
     if args.file and args.center is None:
         ap.error("--file needs --center, the frequency the recording was tuned to")
-    targets = [t for group in args.target or map(parse_target, DEFAULTS) for t in group]
+    try:
+        targets = [t for text in args.target or ALL for t in parse_target(text, args.band)]
+    except argparse.ArgumentTypeError as e:
+        ap.error(str(e))
+    shared = {t[1:] for t in targets if t[0] == "meshtastic"} & {t[1:] for t in targets if t[0] == "meshcom"}
     channels = find_channels(targets, args.ppm or 0)
     try:
         decoders = load_decoders(args.keys)
@@ -241,6 +272,9 @@ def main():
         # Packets without a checksum are often just noise. Gateways never send one, so check
         # the network type instead, and below whether the packet makes sense.
         down = name == "lorawan-down"
+        # Both protocols get every packet on a shared channel; only one of them handles it.
+        if target[1:] in shared and (name == "meshcom") != (bool(frame.crc_ok) and is_meshcom(frame.payload)):
+            return
         if not (frame.crc_ok is None and frame.sync_word == 0x34 if down else frame.crc_ok):
             print(f"skipped a damaged packet ({what})", file=sys.stderr)
             return
