@@ -39,19 +39,21 @@ def lorawan(*channels, extra=()):
     return [(freq, 125, sf) for freq in channels for sf in range(7, 13)] + list(extra)
 
 
-# MHz, kHz, spreading factor. Meshtastic: LongFast, regions EU_868 and EU_433. LoRaWAN gateways
-# (lorawan-down) also answer on a channel of their own, with SF12 or, in some networks, SF9.
+# MHz, kHz, spreading factor. Meshtastic: LongFast, MediumSlow, MediumFast, ShortSlow and
+# ShortFast, on the channels the firmware picks for them in the regions EU_868 and EU_433.
+# LoRaWAN gateways (lorawan-down) also answer on a channel of their own, with SF12 or, in some networks, SF9.
 BANDS = {
     868: {
         "meshcore": [(869.618, 62.5, 8)],
-        "meshtastic": [(869.525, 250, 11)],
+        "meshtastic": [(869.525, 250, sf) for sf in (11, 10, 9, 8, 7)],
         "meshcom": [(869.525, 250, 11)],
         "lorawan": lorawan(868.1, 868.3, 868.5),
         "lorawan-down": lorawan(868.1, 868.3, 868.5, extra=[(869.525, 125, 9), (869.525, 125, 12)]),
     },
     433: {
         "meshcore": [(433.875, 62.5, 8)],  # there is no standard setting for this band
-        "meshtastic": [(433.875, 250, 11)],
+        "meshtastic": [(433.875, 250, 11), (433.875, 250, 10), (433.125, 250, 9),
+                       (433.625, 250, 8), (433.875, 250, 7)],
         "meshcom": [(433.175, 250, 11)],
         "lorawan": lorawan(433.175, 433.375, 433.575),
         "lorawan-down": lorawan(433.175, 433.375, 433.575, extra=[(434.665, 125, 12)]),
@@ -115,7 +117,7 @@ def pick_center(channels, rate):
         low = min(f - bw * distance for f, bw in channels)
         high = max(f + bw * distance for f, bw in channels)
         middle = round((low + high) / 2, -3)
-        for step in range(0, int(rate / 2), 25000):
+        for step in range(0, int(rate / 2), 5000):
             for center in (middle + step, middle - step):
                 if (all(abs(f - center) > bw * distance for f, bw in channels)
                         and max(high - center, center - low) < rate * 0.45):

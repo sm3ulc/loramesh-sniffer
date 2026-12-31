@@ -221,6 +221,9 @@ class ReceiveTest(unittest.TestCase):
         self.assertEqual(parse_target("lorawan=433.175/125/7-9"),
                          [("lorawan", 433.175, 125.0, sf) for sf in (7, 8, 9)])
         self.assertEqual(parse_target("meshcom"), [("meshcom", 869.525, 250, 11)])
+        self.assertEqual({t[1:3] for t in parse_target("meshtastic")}, {(869.525, 250)})
+        for band in BANDS:
+            self.assertEqual(sorted(t[3] for t in parse_target("meshtastic", band)), [7, 8, 9, 10, 11])
         self.assertEqual(len(parse_target("lorawan")), 18)
         self.assertEqual(len(parse_target("lorawan-down")), 20)
         for bad in ("lora", "meshcore=869.5", "meshcore=869.5/100/10", "meshcore=869.5/125/13",

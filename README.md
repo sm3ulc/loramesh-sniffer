@@ -38,11 +38,16 @@ your own network, above all for MeshCore, which has no standard setting on 433 M
 | Protocol | 868 MHz | 433 MHz | Bandwidth | Spreading factor |
 | --- | --- | --- | --- | --- |
 | MeshCore | 869.618 | 433.875 | 62.5 kHz | 8 |
-| Meshtastic (LongFast) | 869.525 | 433.875 | 250 kHz | 11 |
+| Meshtastic: LongFast | 869.525 | 433.875 | 250 kHz | 11 |
+| Meshtastic: MediumSlow | 869.525 | 433.875 | 250 kHz | 10 |
+| Meshtastic: MediumFast | 869.525 | 433.125 | 250 kHz | 9 |
+| Meshtastic: ShortSlow | 869.525 | 433.625 | 250 kHz | 8 |
+| Meshtastic: ShortFast | 869.525 | 433.875 | 250 kHz | 7 |
 | MeshCom | 869.525 | 433.175 | 250 kHz | 11 |
 | LoRaWAN, devices | 868.1, 868.3, 868.5 | 433.175, 433.375, 433.575 | 125 kHz | 7 to 12 |
 
-`lorawan-down`, for LoRaWAN gateways, is only used if you ask for it. Meshtastic and MeshCom
+Other Meshtastic settings, or a frequency slot chosen by hand, have to be given, for example
+`meshtastic=869.4625/125/12`. `lorawan-down`, for LoRaWAN gateways, is only used if you ask for it. Meshtastic and MeshCom
 share a channel on 868 MHz; packets with a valid MeshCom checksum are shown as MeshCom.
 
 All channels must fit within about 1.8 MHz. `PLL not locked!` from `rtl_sdr` can
