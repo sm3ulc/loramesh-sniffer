@@ -4,6 +4,7 @@ Receive and decode MeshCore, Meshtastic, MeshCom and LoRaWAN packets, in simple 
 with a cheap RTL-SDR dongle or another radio supported by SoapySDR.
 
 ```bash
+sudo apt install libffi-dev pkg-config pip
 python3 -m pip install -r requirements.txt
 ```
 
